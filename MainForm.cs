@@ -39,6 +39,9 @@ public class MainForm : Form
     // 断网重试
     private int _retryCountdown;
 
+    // 登录结果：自动登录据此决定是否继续重试（网络类可重试，账号类不重试）
+    private enum LoginOutcome { Success, Retryable, Fatal }
+
     /// <summary>
     /// 启动阶段先把主窗口停在屏幕外（保持“已显示”状态，OnLoad/WebView2 初始化照常运行），
     /// 等导航完成判断出「登录页 / 大屏」后再由 RevealMainWindow 搬回屏幕。
@@ -225,6 +228,8 @@ public class MainForm : Form
                 catch { }
             }
             Logger.Log($"设置已保存: Mode={newCfg.Mode}, AutoStart={_settings.AutoStart}, KeepLogin={_settings.KeepLogin}, AutoLogin={_settings.AutoLogin}");
+            // 设置弹窗改了勾选 → 同步登录窗两个勾选框（同一组状态、双向一致）
+            _loginWin?.SyncLoginOptions(_settings.KeepLogin, _settings.AutoLogin);
 
             // 写回 config.json：模式 + 两个地址 + 代理（只写有变化的字段）
             var fields = new Dictionary<string, object?>();
@@ -788,7 +793,7 @@ public class MainForm : Form
         LoginForm win;
         try
         {
-            win = new LoginForm(_cfg);
+            win = new LoginForm(_cfg, _settings.AutoLogin, _settings.KeepLogin);
         }
         catch (Exception ex)
         {
@@ -796,7 +801,12 @@ public class MainForm : Form
             return;
         }
         _loginWin = win;
-        win.LoginRequested += (u, p, remember) => _ = HandleLoginAsync(u, p, remember);
+        win.LoginRequested += (u, p, remember, autoLogin) =>
+        {
+            // 登录窗两个勾选框即时落盘（与设置弹窗是同一组状态、双向同步）
+            ApplyLoginOptions(remember, autoLogin);
+            _ = HandleLoginAsync(u, p, remember, autoLogin);
+        };
         win.OpenSettingsRequested += () => ShowSettings(win);
         win.Disposed += (_, _) => _loginWin = null;
         win.Show();          // 先让登录窗可见
@@ -814,12 +824,76 @@ public class MainForm : Form
                 Logger.Log("自动登录：冷启动 + 设置开启 + 已保存账号 → 自动登录 " + cred.Value.User);
                 win.SetStatus("正在自动登录…", false);
                 win.SetBusy(true);
-                BeginInvoke(() => _ = HandleLoginAsync(cred.Value.User, cred.Value.Pass, remember: true));
+                _ = AutoLoginWithRetryAsync(cred.Value.User, cred.Value.Pass);
             }
             else
             {
                 Logger.Log("自动登录：设置开启但没有记住的账号，跳过（等待手动登录）");
             }
+        }
+    }
+
+    /// <summary>登录窗的“自动登录”勾选框落盘：勾上=开机自启+自动登录+保留登录（与设置弹窗同一组语义）。</summary>
+    /// <summary>
+    /// 统一落盘登录相关的两个开关（登录窗与设置弹窗共用同一套语义）：
+    /// 记住账号密码=KeepLogin；自动登录=AutoLogin+AutoStart，且勾上自动登录必然记住账号密码。
+    /// 取消自动登录时同步关掉开机自启，与设置弹窗保存行为完全一致，消除两处冲突。
+    /// </summary>
+    private void ApplyLoginOptions(bool keepLogin, bool autoLogin)
+    {
+        var old = _settings;
+        _settings = new KioskSettings
+        {
+            AutoStart = autoLogin,
+            AutoLogin = autoLogin,
+            KeepLogin = autoLogin || keepLogin
+        };
+        if (old.AutoStart != _settings.AutoStart) SettingsStore.ApplyAutoStart(_settings.AutoStart);
+        SettingsStore.Save(_settings);
+        // 取消"记住账号密码"时立即清掉本机账号凭据，保持状态一致
+        if (!_settings.KeepLogin && CredentialStore.TryGet() != null) CredentialStore.Clear();
+        Logger.Log($"登录选项: 自动登录={_settings.AutoLogin}, 开机自启={_settings.AutoStart}, 记住账号密码={_settings.KeepLogin}");
+    }
+
+    /// <summary>
+    /// 冷启动自动登录：先等网络就绪再尝试，网络类失败自动重试（账号错不重试）。
+    /// 全部失败后恢复登录窗为可手动操作。
+    /// </summary>
+    private async Task AutoLoginWithRetryAsync(string user, string pass)
+    {
+        const int maxAttempts = 3;
+        const int startupDelayMs = 2500;   // 开机后给网卡/DNS 一点就绪时间
+        const int retryDelayMs = 4000;
+
+        try { await Task.Delay(startupDelayMs); } catch { }
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            if (_loginSucceededOnce || _loginWin == null) return; // 期间用户已手动介入/已成功
+            var win = _loginWin;
+            win.SetStatus(attempt == 1 ? "正在自动登录…" : $"网络未就绪，正在重试（{attempt}/{maxAttempts}）…", false);
+            win.SetBusy(true);
+
+            var outcome = await HandleLoginAsync(user, pass, remember: true, isAutoLogin: true);
+            if (outcome == LoginOutcome.Success || _loginSucceededOnce) return;
+            if (outcome == LoginOutcome.Fatal) // 账号/密码错：重试无意义，交给用户
+            {
+                win.SetStatus("记住的账号已失效，请手动输入账号密码", true);
+                win.SetBusy(false);
+                return;
+            }
+            if (attempt < maxAttempts)
+            {
+                Logger.Log($"自动登录第 {attempt}/{maxAttempts} 次网络类失败，{retryDelayMs / 1000} 秒后重试");
+                try { await Task.Delay(retryDelayMs); } catch { }
+            }
+        }
+        // 次数用尽：恢复登录窗手动操作
+        var w = _loginWin;
+        if (w != null && !_loginSucceededOnce)
+        {
+            Logger.Log("自动登录重试次数用尽，停留在登录窗等待手动操作");
+            w.SetStatus("自动登录未成功，请手动登录或检查网络", true);
+            w.SetBusy(false);
         }
     }
 
@@ -842,12 +916,12 @@ public class MainForm : Form
     /// 1. 把（被遮住的）浏览器导航到帆软登录页；2. 页面内加密密码并 POST 登录接口；
     /// 3. 导航直连大屏地址验证结果；4. 成功 → 关登录窗、记住账号、走就绪全屏流程。
     /// </summary>
-    private async Task HandleLoginAsync(string user, string pass, bool remember)
+    private async Task<LoginOutcome> HandleLoginAsync(string user, string pass, bool remember, bool isAutoLogin = false)
     {
-        if (_authBusy) return;
+        if (_authBusy) return LoginOutcome.Retryable;
         _authBusy = true;
         var win = _loginWin;
-        if (win == null) { _authBusy = false; return; }
+        if (win == null) { _authBusy = false; return LoginOutcome.Retryable; }
         try
         {
             win.SetStatus("正在连接服务器…", false);
@@ -862,9 +936,8 @@ public class MainForm : Form
                 var okNav = await NavigateAndWaitAsync(loginUrl, 15);
                 if (!okNav)
                 {
-                    win.SetStatus("无法连接服务器，请检查网络后重试", true);
-                    win.SetBusy(false);
-                    return;
+                    if (!isAutoLogin) { win.SetStatus("无法连接服务器，请检查网络后重试", true); win.SetBusy(false); }
+                    return LoginOutcome.Retryable;
                 }
                 // 保险：若因旧会话残留被帆软弹回非登录页（自动跳转门户/大屏），
                 // 再清一次 Cookie 并重导登录页，避免在错误页面上填表单。
@@ -881,9 +954,8 @@ public class MainForm : Form
                     okNav = await NavigateAndWaitAsync(loginUrl, 15);
                     if (!okNav)
                     {
-                        win.SetStatus("无法连接服务器，请检查网络后重试", true);
-                        win.SetBusy(false);
-                        return;
+                        if (!isAutoLogin) { win.SetStatus("无法连接服务器，请检查网络后重试", true); win.SetBusy(false); }
+                        return LoginOutcome.Retryable;
                     }
                 }
                 await Task.Delay(800); // 给页面框架留出初始化时间
@@ -896,6 +968,7 @@ public class MainForm : Form
 
             var ok = false;
             var errText = "";
+            var credentialError = false; // 帆软明确报账号/密码错误 → 自动登录不重试
             Logger.Log("登录：开始轮询结果");
             for (var i = 0; i < 100; i++) // 最多约 30 秒
             {
@@ -941,6 +1014,7 @@ public class MainForm : Form
                             break;
                         }
                         errText = err;
+                        credentialError = true; // 页面明确报错 = 账号/密码问题
                         break;
                     }
                 }
@@ -953,10 +1027,10 @@ public class MainForm : Form
 
             if (!ok)
             {
-                win.SetStatus(string.IsNullOrEmpty(errText) ? "登录超时，请检查网络后重试" : errText, true);
-                win.SetBusy(false);
-                Logger.Log("登录失败，停留在登录窗: " + user + " 原因: " + errText);
-                return;
+                var msg = string.IsNullOrEmpty(errText) ? "登录超时，请检查网络后重试" : errText;
+                if (!isAutoLogin) { win.SetStatus(msg, true); win.SetBusy(false); }
+                Logger.Log("登录失败，停留在登录窗: " + user + " 原因: " + msg + (credentialError ? "（账号错误）" : "（网络/页面类）"));
+                return credentialError ? LoginOutcome.Fatal : LoginOutcome.Retryable;
             }
 
             // 3. 登录成功：等直连大屏真正加载后再关登录窗（避免露出帆软门户页/中转页）
@@ -980,9 +1054,8 @@ public class MainForm : Form
             Logger.Log("登录：直连大屏 " + (reachedDash ? "已打开" : "未打开") + "，当前 " + (_wv.CoreWebView2?.Source ?? ""));
             if (!reachedDash)
             {
-                win.SetStatus("登录状态未保持，请重试", true);
-                win.SetBusy(false);
-                return;
+                if (!isAutoLogin) { win.SetStatus("登录状态未保持，请重试", true); win.SetBusy(false); }
+                return LoginOutcome.Retryable;
             }
             // 3.5 登录成功：登录窗继续盖住页面，直到大屏真正画好并进入全屏再消失
             if (remember) CredentialStore.Save(user, pass); else CredentialStore.Clear();
@@ -1005,16 +1078,21 @@ public class MainForm : Form
                 _pendingFullscreen = false;
                 EnterFullscreen();
             }
+            return LoginOutcome.Success;
         }
         catch (Exception ex)
         {
             Logger.Log("登录流程异常: " + ex);
-            try
+            if (!isAutoLogin)
             {
-                win.SetStatus("登录失败：" + ex.Message, true);
-                win.SetBusy(false);
+                try
+                {
+                    win.SetStatus("登录失败：" + ex.Message, true);
+                    win.SetBusy(false);
+                }
+                catch { }
             }
-            catch { }
+            return LoginOutcome.Retryable;
         }
         finally
         {

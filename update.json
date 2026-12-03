@@ -1,0 +1,5 @@
+{
+  "latest": "2.2.3",
+  "downloadUrl": "https://github.com/RunWang925/gyyearconsports-dashboard/releases/download/v2.2.3/DashboardKiosk-Setup-2.2.3.exe",
+  "notes": "登录窗与设置弹窗统一为同一组开关（记住账号密码/自动登录）并双向同步；检查更新支持多通道回退，访问不了 GitHub 也能更新"
+}

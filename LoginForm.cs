@@ -15,6 +15,10 @@ public class LoginForm : Form
     private FieldRow _rowUser = null!;
     private FieldRow _rowPass = null!;
     private CheckBox _chkRemember = null!;
+    private CheckBox _chkAutoLogin = null!;
+    private readonly bool _initialAutoLogin;
+    private readonly bool _initialKeepLogin;
+    private bool _busy;
     private Label _lblStatus = null!;
     private KioskButton _btnLogin = null!;
     private Label _lblMode = null!;
@@ -38,14 +42,16 @@ public class LoginForm : Form
     /// <summary>登录流程内部关闭（不弹退出确认）。</summary>
     private bool _internalClose;
 
-    /// <summary>用户点击“登录”：参数为 (账号, 密码, 记住密码)。</summary>
-    public event Action<string, string, bool>? LoginRequested;
+    /// <summary>用户点击“登录”：参数为 (账号, 密码, 记住密码, 自动登录)。</summary>
+    public event Action<string, string, bool, bool>? LoginRequested;
     /// <summary>用户点击“大屏设置”。</summary>
     public event Action? OpenSettingsRequested;
 
-    public LoginForm(AppConfig cfg)
+    public LoginForm(AppConfig cfg, bool autoLogin, bool keepLogin)
     {
         _cfg = cfg;
+        _initialAutoLogin = autoLogin;
+        _initialKeepLogin = keepLogin;
 
         Text = cfg.Title;
         FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -109,16 +115,52 @@ public class LoginForm : Form
 
         _chkRemember = new CheckBox
         {
-            Text = "记住密码",
+            Text = "记住账号密码",
             ForeColor = Color.FromArgb(106, 120, 142),
             BackColor = Color.Transparent,
             Font = new Font("Microsoft YaHei UI", 9f),
             Location = new Point(fx, Card.Y + 180),
-            Size = new Size(150, 24),
-            Checked = CredentialStore.TryGet() != null,
+            Size = new Size(110, 24),
+            Checked = _initialKeepLogin,
             Cursor = Cursors.Hand
         };
         Controls.Add(_chkRemember);
+
+        // 自动登录：紧贴“记住账号密码”右侧。勾上=下次开机自动登录（依赖记住的账号）。
+        // 文案与“大屏设置”里的同名勾选框完全一致，两处是同一个开关的镜像。
+        _chkAutoLogin = new CheckBox
+        {
+            Text = "自动登录（开机进大屏）",
+            ForeColor = Color.FromArgb(106, 120, 142),
+            BackColor = Color.Transparent,
+            Font = new Font("Microsoft YaHei UI", 9f),
+            Location = new Point(fx + 116, Card.Y + 180),
+            Size = new Size(180, 24),
+            Checked = _initialAutoLogin,
+            Cursor = Cursors.Hand
+        };
+        Controls.Add(_chkAutoLogin);
+
+        // 联动：自动登录依赖“记住密码”——勾上强制记住并锁定；取消自动登录才可改记住密码。
+        // 取消“记住密码”同时取消自动登录（没有凭据就无法自动登录）。
+        void ApplyAutoLoginLink()
+        {
+            if (_chkAutoLogin.Checked)
+            {
+                _chkRemember.Checked = true;
+                _chkRemember.Enabled = false;
+            }
+            else
+            {
+                _chkRemember.Enabled = true;
+            }
+        }
+        _chkAutoLogin.CheckedChanged += (_, _) => ApplyAutoLoginLink();
+        _chkRemember.CheckedChanged += (_, _) =>
+        {
+            if (!_chkRemember.Checked && _chkAutoLogin.Checked) _chkAutoLogin.Checked = false;
+        };
+        ApplyAutoLoginLink();
 
         _lblStatus = new Label
         {
@@ -286,6 +328,29 @@ public class LoginForm : Form
         Invalidate(); // logo 图标随模式重画
     }
 
+    /// <summary>设置弹窗改动后，同步本窗两个勾选框（与设置弹窗同一组状态、双向一致）。</summary>
+    public void SyncLoginOptions(bool keepLogin, bool autoLogin)
+    {
+        // 先同步“记住账号密码”，再同步“自动登录”（后者的联动会强制记住并锁定）
+        if (_chkRemember.Checked != keepLogin) _chkRemember.Checked = keepLogin;
+        if (_chkAutoLogin.Checked != autoLogin) _chkAutoLogin.Checked = autoLogin;
+        ApplyAutoLoginLinkSafe();
+    }
+
+    /// <summary>外部同步后重新应用“自动登录依赖记住账号密码”的锁定状态。</summary>
+    private void ApplyAutoLoginLinkSafe()
+    {
+        if (_chkAutoLogin.Checked)
+        {
+            _chkRemember.Checked = true;
+            _chkRemember.Enabled = !_busy;
+        }
+        else
+        {
+            _chkRemember.Enabled = !_busy;
+        }
+    }
+
     /// <summary>登录流程内部关闭：跳过“退出程序”确认。</summary>
     public void CloseSilently()
     {
@@ -301,7 +366,7 @@ public class LoginForm : Form
         if (u.Length == 0) { SetStatus("请输入账号", true); _rowUser.Box.Focus(); return; }
         if (p.Length == 0) { SetStatus("请输入密码", true); _rowPass.Box.Focus(); return; }
         SetBusy(true);
-        LoginRequested?.Invoke(u, p, _chkRemember.Checked);
+        LoginRequested?.Invoke(u, p, _chkRemember.Checked, _chkAutoLogin.Checked);
     }
 
     /// <summary>显示状态提示。isError=true 红色，否则灰色。</summary>
@@ -314,11 +379,14 @@ public class LoginForm : Form
     /// <summary>登录进行中：禁用按钮与输入框；结束后恢复。</summary>
     public void SetBusy(bool busy)
     {
+        _busy = busy;
         _btnLogin.Enabled = !busy;
         _btnLogin.Text = busy ? "登录中…" : "登 录";
         _rowUser.Box.Enabled = !busy;
         _rowPass.Box.Enabled = !busy;
-        _chkRemember.Enabled = !busy;
+        _chkAutoLogin.Enabled = !busy;
+        // 记住密码：登录中禁用；自动登录勾选时保持锁定
+        _chkRemember.Enabled = !busy && !_chkAutoLogin.Checked;
     }
 
     protected override void OnKeyDown(KeyEventArgs e)

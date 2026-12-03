@@ -10,10 +10,20 @@ public class AboutDialog : Form
     /// <summary>联系邮箱不入库，构建发布时在本地填写；为空时"关于"页隐藏联系作者行。</summary>
     public const string ContactEmail = "";
 
-    // 版本检查更新（手动点击触发）：查询 GitHub Releases 的 latest release，公开仓库免凭证
+    // 版本检查更新（手动点击触发）：读仓库里的 update.json 版本清单（发版时同步更新）。
+    // 多通道回退：GitHub raw 直连 → 公共加速镜像（国内客户机访问不了 GitHub 也能检查/下载更新）
     public const string RepoOwner = "RunWang925";
     public const string RepoName = "gyyearconsports-dashboard";
-    public static string UpdateApiUrl => $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/latest";
+    public static string UpdateListUrl => $"https://raw.githubusercontent.com/{RepoOwner}/{RepoName}/main/update.json";
+
+    /// <summary>检查更新通道（按顺序尝试，镜像只代理 raw 与 release 下载，前缀拼接即可）。
+    /// 注意：镜像服务时常失效，上线前用 curl 实测可用性后再增删。</summary>
+    public static readonly string[] UpdateSourcePrefixes =
+    {
+        "",                          // GitHub 直连
+        "https://gh-proxy.com/",     // 加速镜像 1（2026-12 实测可用）
+        "https://ghfast.top/"        // 加速镜像 2（2026-12 实测可用）
+    };
 
     public AboutDialog()
     {
@@ -158,65 +168,68 @@ public class AboutDialog : Form
     }
 
     /// <summary>
-    /// 手动检查更新：GET GitHub Releases latest → 对比版本号。
-    /// 任何异常（断网/仓库无 release/接口变动）都只提示，不影响其他功能。
+    /// 手动检查更新：按通道顺序读 update.json 版本清单（直连 → 镜像回退）→ 对比版本号。
+    /// 发现新版本时：若本次检查走了镜像（说明直连 GitHub 不通），下载链接自动加同一镜像前缀，
+    /// 客户机在国内网络也能直接下载安装包。任何异常都只提示，不影响其他功能。
     /// </summary>
     private async System.Threading.Tasks.Task CheckForUpdateAsync(KioskButton btn, Label lbl)
     {
         var current = System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version ?? new Version(2, 0, 0);
         btn.Enabled = false;
         btn.Text = "检查中…";
-        lbl.Text = "正在从 GitHub 获取最新版本…";
+        lbl.Text = "正在检查最新版本…";
         lbl.ForeColor = Color.FromArgb(106, 120, 142);
         try
         {
-            string tag = "", url = "", error = "";
-            try
+            string? latestTag = null, downloadUrl = null, usedPrefix = null, error = "";
+            await System.Threading.Tasks.Task.Run(() =>
             {
-                (tag, url, error) = await System.Threading.Tasks.Task.Run(() =>
+                foreach (var prefix in UpdateSourcePrefixes)
                 {
                     try
                     {
-                        using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(12) };
-                        // GitHub API 要求带 User-Agent
+                        using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(10) };
                         http.DefaultRequestHeaders.UserAgent.ParseAdd("DashboardKiosk-UpdateCheck");
-                        http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
-                        var body = http.GetStringAsync(UpdateApiUrl).GetAwaiter().GetResult();
+                        var body = http.GetStringAsync(prefix + UpdateListUrl).GetAwaiter().GetResult();
                         using var doc = System.Text.Json.JsonDocument.Parse(body);
-                        var t = doc.RootElement.GetProperty("tag_name").GetString() ?? "";
-                        var u = doc.RootElement.GetProperty("html_url").GetString() ?? "";
-                        return (t, u, "");
+                        latestTag = doc.RootElement.GetProperty("latest").GetString();
+                        downloadUrl = doc.RootElement.GetProperty("downloadUrl").GetString();
+                        usedPrefix = prefix;
+                        return; // 该通道成功，停止回退
                     }
                     catch (Exception ex)
                     {
-                        return ("", "", ex.Message);
+                        error = ex.Message; // 记录最后一个错误用于日志
                     }
-                });
-            }
-            catch (Exception ex) { error = ex.Message; }
+                }
+            });
 
-            if (!string.IsNullOrEmpty(error) || string.IsNullOrEmpty(tag))
+            if (string.IsNullOrEmpty(latestTag))
             {
                 lbl.Text = "检查失败：网络原因或暂无发布版本";
                 lbl.ForeColor = Color.FromArgb(196, 108, 60);
-                Logger.Log("检查更新失败: " + (error.Length > 200 ? error[..200] : error));
+                Logger.Log("检查更新失败（所有通道）: " + (error.Length > 200 ? error[..200] : error));
                 return;
             }
+            Logger.Log($"检查更新: 经{(string.IsNullOrEmpty(usedPrefix) ? "GitHub直连" : "镜像 " + usedPrefix)}获取到最新版本 {latestTag}");
 
-            if (TryParseVersion(tag, out var latest) && latest > current)
+            if (TryParseVersion(latestTag, out var latest) && latest > current)
             {
                 lbl.Text = $"发现新版本 {latest}（当前 v{current.ToString(3)}）";
                 lbl.ForeColor = Color.FromArgb(43, 163, 232);
+                var viaText = string.IsNullOrEmpty(usedPrefix) ? "" : "\n（已自动选择加速通道，国内网络可直接下载）";
                 var go = MessageBox.Show(
-                    $"发现新版本 {latest}\n当前版本：v{current.ToString(3)}\n\n是否打开下载页面？",
+                    $"发现新版本 {latest}\n当前版本：v{current.ToString(3)}{viaText}\n\n是否立即下载安装包？（下载完成后运行即可覆盖升级）",
                     "检查更新", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
-                if (go == DialogResult.Yes && !string.IsNullOrEmpty(url))
+                if (go == DialogResult.Yes && !string.IsNullOrEmpty(downloadUrl))
                 {
+                    // 直连通道成功 → 原链接；镜像通道成功 → 同一镜像加速下载
+                    var dlUrl = string.IsNullOrEmpty(usedPrefix) ? downloadUrl : usedPrefix + downloadUrl;
                     try
                     {
                         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
                         {
-                            FileName = url,
+                            FileName = dlUrl,
                             UseShellExecute = true
                         });
                     }
@@ -348,8 +361,8 @@ public class HelpForm : Form
          "- 本机显示：选择驾驶舱大屏或天气大屏，保存后立即生效\n" +
          "- 大屏地址：两个大屏的地址分别维护，后期数据接口变化时直接粘贴新地址\n" +
          "- 代理地址：留空 = 直连局域网地址；在外网时可填写公网代理地址（如内网穿透/服务器映射的网址），大屏走该地址\n" +
-         "- 开机自动启动：勾选后开机自动运行本程序\n" +
-         "- 保留登录信息：勾选后登录会话保存在本机，下次打开免登录"),
+         "- 自动登录（开机进大屏）：勾选后开机自动运行并自动登录，直达大屏（登录窗和设置里是同一个开关）\n" +
+         "- 记住账号密码：勾选后账号密码保存在本机，下次打开免登录；取消会同时清除记住的账号"),
         ("其他说明",
          "- 断网时页面自动倒计时重试，恢复网络后自动重新加载\n" +
          "- 程序意外退出会被自动重新拉起（看门狗机制）\n" +

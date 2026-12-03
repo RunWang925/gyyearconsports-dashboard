@@ -129,12 +129,13 @@ public class SettingsDialog : Form
         _swProxy.CheckedChanged += () => ApplyProxyEnabled();
         ApplyProxyEnabled();
 
-        // 合并勾选：开机自启 + 自动登录 = 一个勾选框（勾上即全自动进大屏）
-        _chkAutoLogin = MakeCheck("开机自动启动并登录（有账号信息就自动进大屏）",
-            settings.AutoStart && settings.AutoLogin, new Point(24, 316));
-        _chkKeepLogin = MakeCheck("保留登录信息（下次打开免登录）", settings.KeepLogin, new Point(24, 344));
+        // 与登录窗完全相同的两个开关（同一组状态、双向同步）：
+        // 「记住账号密码」= KeepLogin；「自动登录」= AutoLogin（含开机自启 AutoStart）。
+        _chkAutoLogin = MakeCheck("自动登录（开机进大屏）",
+            settings.AutoLogin, new Point(24, 316));
+        _chkKeepLogin = MakeCheck("记住账号密码（下次免登录）", settings.KeepLogin, new Point(24, 344));
 
-        // 自动登录依赖已保存的账号：勾上"开机自动启动并登录"时强制保留登录信息并锁定
+        // 自动登录依赖记住账号密码：勾上"自动登录"时强制记住并锁定
         void ApplyAutoLoginLink()
         {
             if (_chkAutoLogin.Checked)
@@ -171,6 +172,9 @@ public class SettingsDialog : Form
             if (MessageBox.Show("将删除本机记住的账号和密码，下次登录需要重新输入。确定删除吗？",
                 "大屏设置", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             CredentialStore.Clear();
+            // 删了账号就没法自动登录了：同步取消两个勾选框，避免"自动登录开着却没账号"的矛盾状态
+            _chkAutoLogin.Checked = false;
+            _chkKeepLogin.Checked = false;
             lblSaved.Text = "记住的账号：无（下次登录成功后自动记住）";
             lblSaved.ForeColor = Color.FromArgb(150, 163, 184);
             btnClearCred.Enabled = false;
@@ -236,7 +240,7 @@ public class SettingsDialog : Form
                 DisableGpu = _cfg.DisableGpu,
                 ExtraArgs = _cfg.ExtraArgs
             };
-            // 合并勾选：开机自启 = 自动登录 = 同一个勾选框；自动登录时强制保留登录信息
+            // 与登录窗同一套语义：自动登录=开机自启+自动登录；勾上自动登录强制记住账号密码
             var autoOn = _chkAutoLogin.Checked;
             ResultSettings = new KioskSettings
             {
