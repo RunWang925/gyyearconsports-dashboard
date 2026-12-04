@@ -20,6 +20,11 @@ public class LoginForm : Form
     private readonly bool _initialKeepLogin;
     private bool _busy;
     private Label _lblStatus = null!;
+    private LinkLabel _lnkCancel = null!;
+    private bool _countdownActive;
+
+    /// <summary>倒计时期间用户点击“取消”链接（或输入/点击任何控件）——本次启动不再自动登录。</summary>
+    public event Action? CancelAutoLoginRequested;
     private KioskButton _btnLogin = null!;
     private Label _lblMode = null!;
 
@@ -172,6 +177,29 @@ public class LoginForm : Form
             TextAlign = ContentAlignment.MiddleLeft
         };
         Controls.Add(_lblStatus);
+
+        // “取消自动登录”链接：仅倒计时期间可见，放状态栏同一行右侧
+        _lnkCancel = new LinkLabel
+        {
+            Text = "取消",
+            LinkColor = Color.FromArgb(43, 163, 232),
+            ActiveLinkColor = Color.FromArgb(23, 130, 195),
+            LinkBehavior = LinkBehavior.HoverUnderline,
+            Font = new Font("Microsoft YaHei UI", 8.5f),
+            Location = new Point(fx + fw - 36, Card.Y + 206),
+            Size = new Size(36, 18),
+            TextAlign = ContentAlignment.MiddleRight,
+            Visible = false,
+            Cursor = Cursors.Hand
+        };
+        _lnkCancel.Click += (_, _) => CancelAutoLoginRequested?.Invoke();
+        Controls.Add(_lnkCancel);
+
+        // 倒计时期间任何主动操作都视为“取消自动登录”：点输入框、改勾选框
+        _rowUser.Box.GotFocus += (_, _) => RaiseCancelIfCounting();
+        _rowPass.Box.GotFocus += (_, _) => RaiseCancelIfCounting();
+        _chkRemember.CheckedChanged += (_, _) => RaiseCancelIfCounting();
+        _chkAutoLogin.CheckedChanged += (_, _) => RaiseCancelIfCounting();
 
         _btnLogin = new KioskButton("登 录", accent: true)
         {
@@ -365,6 +393,7 @@ public class LoginForm : Form
         var p = _rowPass.Box.Text;
         if (u.Length == 0) { SetStatus("请输入账号", true); _rowUser.Box.Focus(); return; }
         if (p.Length == 0) { SetStatus("请输入密码", true); _rowPass.Box.Focus(); return; }
+        if (_countdownActive) CancelAutoLoginRequested?.Invoke(); // 手动点登录 = 取消自动登录倒计时
         SetBusy(true);
         LoginRequested?.Invoke(u, p, _chkRemember.Checked, _chkAutoLogin.Checked);
     }
@@ -374,6 +403,34 @@ public class LoginForm : Form
     {
         _lblStatus.Text = msg;
         _lblStatus.ForeColor = isError ? Color.FromArgb(214, 92, 84) : Color.FromArgb(130, 152, 182);
+    }
+
+    /// <summary>进入自动登录倒计时模式：显示“取消”链接，期间任何输入/点击都取消。</summary>
+    public void BeginAutoLoginCountdown()
+    {
+        _countdownActive = true;
+        _lnkCancel.Visible = true;
+    }
+
+    /// <summary>更新倒计时文字（MainForm 的定时器每秒调用）。</summary>
+    public void UpdateCountdown(int remainingSeconds)
+    {
+        SetStatus(remainingSeconds + " 秒后自动登录，可点击右侧“取消”或直接输入账号", false);
+    }
+
+    /// <summary>结束倒计时模式（倒计时走完真正开始登录，或已取消）。</summary>
+    public void EndAutoLoginCountdown()
+    {
+        _countdownActive = false;
+        _lnkCancel.Visible = false;
+    }
+
+    /// <summary>是否处于倒计时（未真正开始登录）状态。</summary>
+    public bool IsCountingDown => _countdownActive;
+
+    private void RaiseCancelIfCounting()
+    {
+        if (_countdownActive) CancelAutoLoginRequested?.Invoke();
     }
 
     /// <summary>登录进行中：禁用按钮与输入框；结束后恢复。</summary>

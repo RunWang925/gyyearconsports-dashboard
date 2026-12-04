@@ -53,7 +53,7 @@ public static class SettingsStore
             using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RunKeyPath);
             if (on)
             {
-                key.SetValue(RunValueName, "\"" + Environment.ProcessPath + "\"");
+                key.SetValue(RunValueName, "\"" + Environment.ProcessPath + "\" --autostart");
                 Logger.Log("开机自启已开启");
             }
             else

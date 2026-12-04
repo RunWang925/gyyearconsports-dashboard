@@ -3,12 +3,15 @@ using System.Text.Json;
 namespace DashboardKiosk;
 
 /// <summary>
-/// 登录页“设置”弹窗：本机显示（驾驶舱/天气卡片选择）、双大屏地址、开机自启、保留登录信息、关于入口。
+/// 登录页“设置”弹窗：本机显示（驾驶舱/天气卡片选择）、双大屏地址、代理开关、记住的账号管理、关于入口。
+/// 「记住账号密码」「自动登录」两个开关只在登录窗口上（同一入口，避免两处重复）。
 /// </summary>
 public class SettingsDialog : Form
 {
     private readonly AppConfig _cfg;
     private readonly KioskSettings _settings;
+    /// <summary>弹窗内点了“删除记录”：保存时同步关闭自动登录/记住账号（没有账号就无法自动登录）。</summary>
+    private bool _clearedCredentials;
 
     private ModeCard _cardCockpit = null!;
     private ModeCard _cardWeather = null!;
@@ -16,8 +19,6 @@ public class SettingsDialog : Form
     private TextBox _txtWeather = null!;
     private TextBox _txtProxy = null!;
     private ToggleSwitch _swProxy = null!;
-    private CheckBox _chkKeepLogin = null!;
-    private CheckBox _chkAutoLogin = null!;
 
     public AppConfig Result { get; private set; } = new();
     public KioskSettings ResultSettings { get; private set; } = new();
@@ -31,7 +32,7 @@ public class SettingsDialog : Form
         MaximizeBox = false;
         MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(560, 510);
+        ClientSize = new Size(560, 440);
         // 高 DPI：布局按 96 DPI 设计，构造末尾用 Dpi.ScaleForm 等比放大（字体不重复缩放，防重叠）
         AutoScaleMode = AutoScaleMode.None;
         BackColor = Color.FromArgb(237, 241, 247);
@@ -129,41 +130,20 @@ public class SettingsDialog : Form
         _swProxy.CheckedChanged += () => ApplyProxyEnabled();
         ApplyProxyEnabled();
 
-        // 与登录窗完全相同的两个开关（同一组状态、双向同步）：
-        // 「记住账号密码」= KeepLogin；「自动登录」= AutoLogin（含开机自启 AutoStart）。
-        _chkAutoLogin = MakeCheck("自动登录（开机进大屏）",
-            settings.AutoLogin, new Point(24, 316));
-        _chkKeepLogin = MakeCheck("记住账号密码（下次免登录）", settings.KeepLogin, new Point(24, 344));
-
-        // 自动登录依赖记住账号密码：勾上"自动登录"时强制记住并锁定
-        void ApplyAutoLoginLink()
-        {
-            if (_chkAutoLogin.Checked)
-            {
-                _chkKeepLogin.Checked = true;
-                _chkKeepLogin.Enabled = false;
-            }
-            else
-            {
-                _chkKeepLogin.Enabled = true;
-            }
-        }
-        _chkAutoLogin.CheckedChanged += (_, _) => ApplyAutoLoginLink();
-        ApplyAutoLoginLink();
-
         // 记住的账号（登录页自动填写；可手动删除）
+        // 「记住账号密码」「自动登录」开关只在登录窗上，这里只做账号记录管理。
         var saved = CredentialStore.TryGet();
         var lblSaved = new Label
         {
             Text = saved != null ? $"记住的账号：{saved.Value.User}（密码已保存，显示为 ●●●●●●）" : "记住的账号：无（下次登录成功后自动记住）",
             ForeColor = saved != null ? Color.FromArgb(70, 84, 106) : Color.FromArgb(150, 163, 184),
             Font = new Font("Microsoft YaHei UI", 9f),
-            Location = new Point(24, 404),
+            Location = new Point(24, 318),
             AutoSize = true
         };
         var btnClearCred = new KioskButton("删除记录")
         {
-            Location = new Point(430, 398),
+            Location = new Point(430, 312),
             Size = new Size(106, 28),
             Enabled = saved != null
         };
@@ -172,9 +152,8 @@ public class SettingsDialog : Form
             if (MessageBox.Show("将删除本机记住的账号和密码，下次登录需要重新输入。确定删除吗？",
                 "大屏设置", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             CredentialStore.Clear();
-            // 删了账号就没法自动登录了：同步取消两个勾选框，避免"自动登录开着却没账号"的矛盾状态
-            _chkAutoLogin.Checked = false;
-            _chkKeepLogin.Checked = false;
+            // 删了账号就没法自动登录了：保存时同步关闭自动登录/记住账号，避免"自动登录开着却没账号"的矛盾状态
+            _clearedCredentials = true;
             lblSaved.Text = "记住的账号：无（下次登录成功后自动记住）";
             lblSaved.ForeColor = Color.FromArgb(150, 163, 184);
             btnClearCred.Enabled = false;
@@ -182,22 +161,22 @@ public class SettingsDialog : Form
 
         var tip = new Label
         {
-            Text = "提示：账号无权限时程序会停留在窗口显示错误信息，可在设置中切换大屏或切换账号。",
+            Text = "提示：「记住账号密码」「自动登录」开关在登录窗口上。\n账号无权限时程序会停留在窗口显示错误信息。",
             ForeColor = Color.FromArgb(150, 163, 184),
             Font = new Font("Microsoft YaHei UI", 8.5f),
-            Location = new Point(24, 436),
+            Location = new Point(24, 350),
             AutoSize = true
         };
 
         var btnAbout = new KioskButton("关于本程序")
         {
-            Location = new Point(24, 462),
+            Location = new Point(24, 388),
             Size = new Size(110, 34)
         };
         btnAbout.Click += (_, _) => { using var f = new AboutDialog(); f.ShowDialog(this); };
 
-        var btnSave = new KioskButton("保存", accent: true) { Size = new Size(96, 34), Location = new Point(ClientSize.Width - 120, 462) };
-        var btnCancel = new KioskButton("取消") { Size = new Size(80, 34), Location = new Point(ClientSize.Width - 228, 462) };
+        var btnSave = new KioskButton("保存", accent: true) { Size = new Size(96, 34), Location = new Point(ClientSize.Width - 120, 388) };
+        var btnCancel = new KioskButton("取消") { Size = new Size(80, 34), Location = new Point(ClientSize.Width - 228, 388) };
 
         btnSave.Click += (_, _) =>
         {
@@ -240,14 +219,21 @@ public class SettingsDialog : Form
                 DisableGpu = _cfg.DisableGpu,
                 ExtraArgs = _cfg.ExtraArgs
             };
-            // 与登录窗同一套语义：自动登录=开机自启+自动登录；勾上自动登录强制记住账号密码
-            var autoOn = _chkAutoLogin.Checked;
-            ResultSettings = new KioskSettings
+            // 「记住账号密码」「自动登录」只在登录窗上管理：保持原设置不变；
+            // 仅当本弹窗内删除了账号记录时，同步关闭自动登录相关开关（没有账号就无法自动登录）。
+            if (_clearedCredentials)
             {
-                AutoStart = autoOn,
-                AutoLogin = autoOn,
-                KeepLogin = autoOn || _chkKeepLogin.Checked
-            };
+                ResultSettings = new KioskSettings { AutoStart = false, AutoLogin = false, KeepLogin = false };
+            }
+            else
+            {
+                ResultSettings = new KioskSettings
+                {
+                    AutoStart = _settings.AutoStart,
+                    AutoLogin = _settings.AutoLogin,
+                    KeepLogin = _settings.KeepLogin
+                };
+            }
             DialogResult = DialogResult.OK;
             Close();
         };
@@ -258,7 +244,7 @@ public class SettingsDialog : Form
             lblTitle, lblMode, _cardCockpit, _cardWeather,
             lblUrl, lblCockpit, _txtCockpit, lblWeather, _txtWeather,
             lblProxy, _txtProxy, _swProxy, lblProxySwitch, lblProxyTip,
-            _chkAutoLogin, _chkKeepLogin, lblSaved, btnClearCred, tip,
+            lblSaved, btnClearCred, tip,
             btnAbout, btnSave, btnCancel
         });
 
@@ -318,19 +304,6 @@ public class SettingsDialog : Form
             tb.Location = new Point(x, tb.Top);
             tb.Width = w;
         }
-    }
-
-    private CheckBox MakeCheck(string text, bool isChecked, Point loc)
-    {
-        return new CheckBox
-        {
-            Text = text,
-            ForeColor = Color.FromArgb(70, 84, 106),
-            Font = new Font("Microsoft YaHei UI", 10f),
-            Location = loc,
-            AutoSize = true,
-            Checked = isChecked
-        };
     }
 
     /// <summary>模式选择卡片：自绘图标 + 选中态高亮。</summary>

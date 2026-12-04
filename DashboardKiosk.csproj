@@ -8,10 +8,9 @@
     <Nullable>disable</Nullable>
     <AssemblyName>DashboardKiosk</AssemblyName>
     <RootNamespace>DashboardKiosk</RootNamespace>
-    <Version>2.2.3</Version>
+    <Version>2.2.4</Version>
     <AssemblyTitle>贵渝意尔康体育数据大屏</AssemblyTitle>
     <Product>贵渝意尔康体育数据大屏</Product>
-    <Company>Run</Company>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
     <!-- dist 目录是交付产物/资料包，不参与编译 -->

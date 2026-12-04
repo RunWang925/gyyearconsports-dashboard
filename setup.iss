@@ -6,17 +6,16 @@
 
 [Setup]
 AppName=贵渝意尔康体育数据大屏
-AppVersion=2.2.3
-AppVerName=贵渝意尔康体育数据大屏 2.2.3
-VersionInfoVersion=2.2.3
-AppPublisher=Run
+AppVersion=2.2.4
+AppVerName=贵渝意尔康体育数据大屏 2.2.4
+VersionInfoVersion=2.2.4
 ; 64 位安装模式：{autopf} 解析为 C:\Program Files
 ArchitecturesInstallIn64BitMode=x64compatible
 DefaultDirName={autopf}\YuErKangDashboard
 PrivilegesRequired=admin
 DisableProgramGroupPage=yes
 OutputDir=installer
-OutputBaseFilename=意尔康大屏程序安装包-2.2.3
+OutputBaseFilename=意尔康大屏程序安装包-2.2.4
 SetupIconFile=icon_cockpit.ico
 Compression=lzma2/max
 SolidCompression=yes

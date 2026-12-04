@@ -1,5 +1,5 @@
 {
-  "latest": "2.2.3",
-  "downloadUrl": "https://github.com/RunWang925/gyyearconsports-dashboard/releases/download/v2.2.3/DashboardKiosk-Setup-2.2.3.exe",
-  "notes": "登录窗与设置弹窗统一为同一组开关（记住账号密码/自动登录）并双向同步；检查更新支持多通道回退，访问不了 GitHub 也能更新"
+  "latest": "2.2.4",
+  "downloadUrl": "https://github.com/RunWang925/gyyearconsports-dashboard/releases/download/v2.2.4/DashboardKiosk-Setup-2.2.4.exe",
+  "notes": "手动打开软件时自动登录改为3秒倒计时可取消（参考QQ）；开机自启保持静默登录；设置弹窗去掉重复的勾选框（开关只在登录窗上）；移除发布者信息"
 }

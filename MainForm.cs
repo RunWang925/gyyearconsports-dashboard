@@ -24,6 +24,10 @@ public class MainForm : Form
     /// 用于区分"冷启动首次弹登录窗"和"会话过期/退出账号后的登录窗"：
     /// 自动登录只在冷启动时尝试一次，运行中弹出的登录窗一律等用户手动操作。</summary>
     private bool _loginSucceededOnce;
+    /// <summary>本次启动是否来自开机自启（--autostart 参数）：开机静默自动登录；手动打开则倒计时可取消。</summary>
+    private readonly bool _isAutoStartLaunch;
+    private System.Windows.Forms.Timer? _autoLoginTimer;
+    private int _countdownRemaining;
     private bool _onLoginPage;
 
     private bool _fullscreen;
@@ -75,10 +79,11 @@ public class MainForm : Form
         return new Rectangle(scr.X + (scr.Width - w) / 2, scr.Y + (scr.Height - h) / 2, w, h);
     }
 
-    public MainForm(AppConfig cfg, string exeDir)
+    public MainForm(AppConfig cfg, string exeDir, bool isAutoStartLaunch)
     {
         _cfg = cfg;
         _exeDir = exeDir;
+        _isAutoStartLaunch = isAutoStartLaunch;
         _settings = SettingsStore.Load();
         _hooks = new GlobalHooks();
         _hooks.OnKeyDown = vk => BeginInvoke(() => HandleKey(vk));
@@ -804,6 +809,7 @@ public class MainForm : Form
         win.LoginRequested += (u, p, remember, autoLogin) =>
         {
             // 登录窗两个勾选框即时落盘（与设置弹窗是同一组状态、双向同步）
+            StopAutoLoginCountdown(); // 用户手动点登录：倒计时（若有）作废
             ApplyLoginOptions(remember, autoLogin);
             _ = HandleLoginAsync(u, p, remember, autoLogin);
         };
@@ -813,24 +819,87 @@ public class MainForm : Form
         win.Activate();
         BeginInvoke(Hide);   // 下一帧再收主窗口，避免中间闪黑/闪桌面
 
-        // QQ 式自动登录：冷启动（本次运行尚未登录过）+ 设置勾选 + 有记住的账号
-        // → 弹出登录窗的同时后台自动执行登录，成功即直接全屏；失败则停在登录窗显示原因。
+        // QQ 式自动登录：冷启动（本次运行尚未登录过）+ 设置勾选 + 有记住的账号。
+        // 分两种场景（参考主流软件）：
+        //  · 开机自启（--autostart）：无人值守场景，静默等网络就绪后自动登录，失败自动重试；
+        //  · 手动打开：给 3 秒倒计时 + “取消”链接，期间输入账号/改勾选/点登录即取消，不秒登。
         // 运行中的登录窗（会话过期、手动退出账号）不自动登录——否则"退出账号"就没有意义了。
         if (_settings.AutoLogin && !_loginSucceededOnce && !_authBusy)
         {
             var cred = CredentialStore.TryGet();
             if (cred != null)
             {
-                Logger.Log("自动登录：冷启动 + 设置开启 + 已保存账号 → 自动登录 " + cred.Value.User);
-                win.SetStatus("正在自动登录…", false);
-                win.SetBusy(true);
-                _ = AutoLoginWithRetryAsync(cred.Value.User, cred.Value.Pass);
+                if (_isAutoStartLaunch)
+                {
+                    Logger.Log("自动登录：开机自启启动 → 静默自动登录 " + cred.Value.User);
+                    win.SetStatus("正在自动登录…", false);
+                    win.SetBusy(true);
+                    _ = AutoLoginWithRetryAsync(cred.Value.User, cred.Value.Pass);
+                }
+                else
+                {
+                    StartAutoLoginCountdown(win, cred.Value.User, cred.Value.Pass);
+                }
             }
             else
             {
                 Logger.Log("自动登录：设置开启但没有记住的账号，跳过（等待手动登录）");
             }
         }
+    }
+
+    /// <summary>
+    /// 手动打开软件时的自动登录倒计时（参考 QQ）：登录窗显示“N 秒后自动登录”，
+    /// 期间点“取消”、点击输入框、修改勾选或直接点“登录”都会取消本次自动登录。
+    /// 倒计时走完才真正开始登录（此时网络一般已就绪，不再额外等待）。
+    /// </summary>
+    private void StartAutoLoginCountdown(LoginForm win, string user, string pass)
+    {
+        _countdownRemaining = 3;
+        win.BeginAutoLoginCountdown();
+        win.UpdateCountdown(_countdownRemaining);
+        Logger.Log("自动登录：手动打开软件 → 3 秒倒计时（期间可取消）");
+
+        win.CancelAutoLoginRequested += CancelAutoLoginCountdown;
+        _autoLoginTimer?.Dispose();
+        var timer = new System.Windows.Forms.Timer { Interval = 1000 };
+        timer.Tick += (_, _) =>
+        {
+            _countdownRemaining--;
+            if (_countdownRemaining > 0 && _loginWin != null)
+            {
+                _loginWin.UpdateCountdown(_countdownRemaining);
+                return;
+            }
+            StopAutoLoginCountdown();
+            var w = _loginWin;
+            if (w == null || _loginSucceededOnce || _authBusy) return; // 期间窗口已关/已手动登录
+            Logger.Log("自动登录：倒计时结束，开始自动登录 " + user);
+            w.SetStatus("正在自动登录…", false);
+            w.SetBusy(true);
+            _ = AutoLoginWithRetryAsync(user, pass, startupDelayMs: 0);
+        };
+        _autoLoginTimer = timer;
+        timer.Start();
+    }
+
+    /// <summary>停止倒计时（正常走完或已取消），隐藏“取消”链接。</summary>
+    private void StopAutoLoginCountdown()
+    {
+        _autoLoginTimer?.Stop();
+        _autoLoginTimer?.Dispose();
+        _autoLoginTimer = null;
+        _loginWin?.EndAutoLoginCountdown();
+    }
+
+    /// <summary>用户主动取消自动登录倒计时：本次启动不再自动登录，停在登录窗（不改动设置）。</summary>
+    private void CancelAutoLoginCountdown()
+    {
+        if (_autoLoginTimer == null) return;
+        Logger.Log("自动登录：倒计时被用户取消，本次启动停在登录窗");
+        StopAutoLoginCountdown();
+        var win = _loginWin;
+        if (win != null) win.SetStatus("已取消自动登录", false);
     }
 
     /// <summary>登录窗的“自动登录”勾选框落盘：勾上=开机自启+自动登录+保留登录（与设置弹窗同一组语义）。</summary>
@@ -859,13 +928,13 @@ public class MainForm : Form
     /// 冷启动自动登录：先等网络就绪再尝试，网络类失败自动重试（账号错不重试）。
     /// 全部失败后恢复登录窗为可手动操作。
     /// </summary>
-    private async Task AutoLoginWithRetryAsync(string user, string pass)
+    /// <param name="startupDelayMs">登录前的启动延迟：开机自启给 2500ms 等网卡/DNS；手动倒计时结束后传 0。</param>
+    private async Task AutoLoginWithRetryAsync(string user, string pass, int startupDelayMs = 2500)
     {
         const int maxAttempts = 3;
-        const int startupDelayMs = 2500;   // 开机后给网卡/DNS 一点就绪时间
         const int retryDelayMs = 4000;
 
-        try { await Task.Delay(startupDelayMs); } catch { }
+        if (startupDelayMs > 0) { try { await Task.Delay(startupDelayMs); } catch { } }
         for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
             if (_loginSucceededOnce || _loginWin == null) return; // 期间用户已手动介入/已成功
@@ -899,6 +968,7 @@ public class MainForm : Form
 
     private void CloseLoginWindow()
     {
+        StopAutoLoginCountdown(); // 登录窗关闭（登录成功/切换）时清理倒计时
         var hadPending = _pendingFullscreen;
         _pendingFullscreen = false;
         var win = _loginWin;

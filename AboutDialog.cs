@@ -1,12 +1,11 @@
 namespace DashboardKiosk;
 
 /// <summary>
-/// “关于本程序”弹窗：程序名 / 版本 / 发布者 / 联系邮箱 / 功能说明 / 快捷操作 / 完整说明入口。
+/// “关于本程序”弹窗：程序名 / 版本 / 功能说明 / 快捷操作 / 完整说明入口。
 /// </summary>
 public class AboutDialog : Form
 {
     public const string AppName = "贵渝意尔康体育数据大屏";
-    public const string Publisher = "Run";
     /// <summary>联系邮箱不入库，构建发布时在本地填写；为空时"关于"页隐藏联系作者行。</summary>
     public const string ContactEmail = "";
 
@@ -67,11 +66,60 @@ public class AboutDialog : Form
         };
         var lblVersion = new Label
         {
-            Text = "版本 " + version + "　·　发布者：" + Publisher,
+            Text = "版本 " + version,
             ForeColor = Color.FromArgb(106, 120, 142),
             Font = new Font("Microsoft YaHei UI", 9f),
             Location = new Point(94, 52),
             AutoSize = true
+        };
+
+        // GitHub 仓库入口：Octocat 图标（GitHub 官方 mark），点击浏览器打开项目主页
+        var btnRepo = new Panel
+        {
+            Size = new Size(34, 34),
+            Location = new Point(ClientSize.Width - 58, 26),
+            BackColor = Color.Transparent,
+            Cursor = Cursors.Hand
+        };
+        bool repoHover = false;
+        btnRepo.Paint += (_, e) =>
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            int S(int v) => Dpi.S(btnRepo, v);
+            // 底色圆角方块（悬停高亮）
+            var back = repoHover ? Color.FromArgb(232, 240, 250) : Color.FromArgb(240, 243, 248);
+            using (var b = new SolidBrush(back))
+                g.FillPath(b, RoundedRect(new Rectangle(0, 0, S(34), S(34)), S(8)));
+            // Octocat（GitHub mark，16x16 viewBox 官方 path，贝塞尔逐段映射）
+            var catPath = new System.Drawing.Drawing2D.GraphicsPath();
+            float k = S(34) / 16f * 0.625f; // 图标占 62.5%
+            float ox = (S(34) - 16 * k) / 2f, oy = ox;
+            float px = ox + 8 * k, py = oy + 0 * k; // path 起点 M8 0
+            catPath.StartFigure();
+            for (int i = 0; i < GithubMarkBeziers.Length; i += 6)
+                catPath.AddBezier(
+                    px, py,
+                    ox + GithubMarkBeziers[i] * k, oy + GithubMarkBeziers[i + 1] * k,
+                    ox + GithubMarkBeziers[i + 2] * k, oy + GithubMarkBeziers[i + 3] * k,
+                    px = ox + GithubMarkBeziers[i + 4] * k, py = oy + GithubMarkBeziers[i + 5] * k);
+            catPath.CloseFigure();
+            using (var b = new SolidBrush(repoHover ? Color.FromArgb(28, 32, 40) : Color.FromArgb(88, 96, 110)))
+                g.FillPath(b, catPath);
+        };
+        btnRepo.MouseEnter += (_, _) => { repoHover = true; btnRepo.Invalidate(); };
+        btnRepo.MouseLeave += (_, _) => { repoHover = false; btnRepo.Invalidate(); };
+        btnRepo.Click += (_, _) =>
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = $"https://github.com/{RepoOwner}/{RepoName}",
+                    UseShellExecute = true
+                });
+            }
+            catch { }
         };
 
         // 联系作者（ContactEmail 为空时隐藏该行）
@@ -159,12 +207,54 @@ public class AboutDialog : Form
 
         Controls.AddRange(new Control[]
         {
-            iconPanel, lblName, lblVersion, lblContact, linkMail,
+            iconPanel, lblName, lblVersion, btnRepo, lblContact, linkMail,
             box1, box2,
             btnHelp, btnUpdate, lblUpdate, btnClose
         });
 
         Dpi.ScaleForm(this);
+    }
+
+    /// <summary>GitHub Octocat mark（官方 16x16 viewBox path，逐段三次贝塞尔绝对坐标：c1x,c1y,c2x,c2y,endx,endy）。</summary>
+    private static readonly float[] GithubMarkBeziers =
+    {
+        3.58f,0f,      0f,3.58f,     0f,8f,
+        0f,11.54f,     2.29f,14.53f, 5.47f,15.59f,
+        5.87f,15.66f,  6.02f,15.42f, 6.02f,15.21f,
+        6.02f,15.02f,  6.01f,14.39f, 6.01f,13.72f,
+        4.00f,14.09f,  3.48f,13.23f, 3.32f,12.78f,
+        3.23f,12.55f,  2.84f,11.84f, 2.50f,11.65f,
+        2.22f,11.50f,  1.82f,11.13f, 2.49f,11.12f,
+        3.12f,11.11f,  3.57f,11.70f, 3.72f,11.94f,
+        4.44f,13.15f,  5.59f,12.81f, 6.05f,12.60f,
+        6.12f,12.08f,  6.33f,11.73f, 6.56f,11.53f,
+        4.78f,11.33f,  2.92f,10.64f, 2.92f,7.58f,
+        2.92f,6.71f,   3.23f,5.99f,  3.74f,5.43f,
+        3.66f,5.23f,   3.38f,4.41f,  3.82f,3.31f,
+        3.82f,3.31f,   4.49f,3.10f,  6.02f,4.13f,
+        6.66f,3.95f,   7.34f,3.86f,  8.02f,3.86f,
+        8.70f,3.86f,   9.38f,3.95f,  10.02f,4.13f,
+        11.55f,3.09f,  12.22f,3.31f, 12.22f,3.31f,
+        12.66f,4.41f,  12.38f,5.23f, 12.30f,5.43f,
+        12.81f,5.99f,  13.12f,6.71f, 13.12f,7.58f,
+        13.12f,10.65f, 11.25f,11.33f, 9.47f,11.53f,
+        9.76f,11.78f,  10.01f,12.26f, 10.01f,13.01f,
+        10.01f,14.08f, 10.00f,14.94f, 10.00f,15.21f,
+        10.00f,15.42f, 10.15f,15.67f, 10.55f,15.59f,
+        13.81f,14.50f, 16.00f,11.44f, 16.00f,8f,
+        16.00f,3.58f,  12.42f,0f,    8f,0f,
+    };
+
+    private static System.Drawing.Drawing2D.GraphicsPath RoundedRect(Rectangle r, int radius)
+    {
+        var path = new System.Drawing.Drawing2D.GraphicsPath();
+        int d = radius * 2;
+        path.AddArc(r.X, r.Y, d, d, 180, 90);
+        path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
     }
 
     /// <summary>
@@ -309,7 +399,9 @@ public class HelpForm : Form
             Font = new Font("Microsoft YaHei UI", 9.5f)
         };
         rtb.AppendText(AboutDialog.AppName + "　使用说明\n");
-        AppendStyled(rtb, "版本 " + VersionText + "　·　发布者：" + AboutDialog.Publisher + "\n\n",
+        AppendStyled(rtb, "版本 " + VersionText + "\n",
+            Color.FromArgb(120, 140, 165), 9f, false);
+        AppendStyled(rtb, "GitHub 仓库：github.com/" + AboutDialog.RepoOwner + "/" + AboutDialog.RepoName + "\n\n",
             Color.FromArgb(120, 140, 165), 9f, false);
 
         foreach (var (title, body) in Sections)
@@ -320,7 +412,7 @@ public class HelpForm : Form
         if (!string.IsNullOrWhiteSpace(AboutDialog.ContactEmail))
         {
             AppendStyled(rtb, "▎ 联系作者\n", Color.FromArgb(43, 163, 232), 10.5f, true);
-            AppendStyled(rtb, AboutDialog.ContactEmail + "（发布者：" + AboutDialog.Publisher + "）\n",
+            AppendStyled(rtb, AboutDialog.ContactEmail + "\n",
                 Color.FromArgb(70, 84, 106), 9.5f, false);
         }
 
@@ -347,7 +439,7 @@ public class HelpForm : Form
          "安装后在设置里选择本机显示哪一个，两个大屏地址均可随时修改，无需重新安装。"),
         ("首次使用",
          "1. 双击程序，出现登录窗口（帆软 BI 系统登录页）\n" +
-         "2. 输入账号密码，勾选“保持登录状态”后登录\n" +
+         "2. 输入账号密码，勾选“记住账号密码”和“自动登录（开机进大屏）”后登录\n" +
          "3. 登录成功后程序自动进入全屏，只显示大屏内容\n" +
          "4. 如果账号没有当前大屏的权限，程序会停留在窗口显示错误信息，\n" +
          "　　此时可在设置中切换到有权限的大屏，或用控制条的“切换账号”换号登录"),
@@ -361,8 +453,8 @@ public class HelpForm : Form
          "- 本机显示：选择驾驶舱大屏或天气大屏，保存后立即生效\n" +
          "- 大屏地址：两个大屏的地址分别维护，后期数据接口变化时直接粘贴新地址\n" +
          "- 代理地址：留空 = 直连局域网地址；在外网时可填写公网代理地址（如内网穿透/服务器映射的网址），大屏走该地址\n" +
-         "- 自动登录（开机进大屏）：勾选后开机自动运行并自动登录，直达大屏（登录窗和设置里是同一个开关）\n" +
-         "- 记住账号密码：勾选后账号密码保存在本机，下次打开免登录；取消会同时清除记住的账号"),
+         "- 记住的账号：显示本机保存的账号，可一键删除\n" +
+         "（「记住账号密码」「自动登录」两个开关在登录窗口上，设置里不再重复）"),
         ("其他说明",
          "- 断网时页面自动倒计时重试，恢复网络后自动重新加载\n" +
          "- 程序意外退出会被自动重新拉起（看门狗机制）\n" +

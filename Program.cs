@@ -49,7 +49,8 @@ internal static class Program
         Watchdog.Spawn();
 
         ApplicationConfiguration.Initialize();
-        Application.Run(new MainForm(cfg, exeDir));
+        // --autostart：开机自启启动（注册表命令行携带），用于区分“静默自动登录”与“手动打开→倒计时可取消”
+        Application.Run(new MainForm(cfg, exeDir, args.Any(a => a == "--autostart")));
         return 0;
     }
 }
