@@ -24,6 +24,15 @@ public class AboutDialog : Form
         "https://ghfast.top/"        // 加速镜像 2（2026-12 实测可用）
     };
 
+    /// <summary>安装包下载专用通道顺序：实测完整文件直连约 156KB/s、gh-fast 约 1.7MB/s，
+    /// 因此下载优先 ghfast.top，直连次之，gh-proxy 兜底；与版本清单探测通道相互独立。</summary>
+    public static readonly string[] DownloadSourcePrefixes =
+    {
+        "https://ghfast.top/",
+        "",
+        "https://gh-proxy.com/"
+    };
+
     public AboutDialog()
     {
         Text = "关于本程序";
@@ -159,8 +168,9 @@ public class AboutDialog : Form
         {
             Text = "一个程序同时支持驾驶舱大屏和天气大屏：安装后在设置里选择本机显示哪一个，" +
                    "两个大屏地址均可随时修改。\n\n" +
-                   "打开程序 → 登录帆软账号（勾选“保持登录状态”）→ 自动全屏显示大屏。" +
-                   "断网自动重连，程序异常自动重启；账号无权限时程序停留在窗口显示错误信息，" +
+                   "打开程序 → 登录帆软账号（勾选“记住账号密码”）→ 自动全屏显示大屏。" +
+                   "断网自动重连，程序异常自动重启；关于弹窗可检查更新并在程序内自动下载安装。" +
+                   "账号无权限时程序停留在窗口显示错误信息，" +
                    "可在设置中切换大屏或切换账号。",
             ForeColor = Color.FromArgb(90, 104, 128),
             Font = new Font("Microsoft YaHei UI", 9f),
@@ -309,21 +319,41 @@ public class AboutDialog : Form
                 lbl.ForeColor = Color.FromArgb(43, 163, 232);
                 var viaText = string.IsNullOrEmpty(usedPrefix) ? "" : "\n（已自动选择加速通道，国内网络可直接下载）";
                 var go = MessageBox.Show(
-                    $"发现新版本 {latest}\n当前版本：v{current.ToString(3)}{viaText}\n\n是否立即下载安装包？（下载完成后运行即可覆盖升级）",
+                    $"发现新版本 {latest}\n当前版本：v{current.ToString(3)}{viaText}\n\n是否在程序内下载并自动更新？\n（下载完成后程序会短暂关闭，安装完成后自动重启）",
                     "检查更新", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
-                if (go == DialogResult.Yes && !string.IsNullOrEmpty(downloadUrl))
+                if (go != DialogResult.Yes || string.IsNullOrEmpty(downloadUrl)) return;
+
+                // 程序内下载：探测清单成功的通道排第一，失败自动回退其他镜像；进度直接更新标签
+                try
                 {
-                    // 直连通道成功 → 原链接；镜像通道成功 → 同一镜像加速下载
-                    var dlUrl = string.IsNullOrEmpty(usedPrefix) ? downloadUrl : usedPrefix + downloadUrl;
-                    try
+                    var progress = new System.Progress<int>(pct => lbl.Text = $"正在下载更新包 {pct}%…");
+                    var packagePath = await UpdateInstaller.DownloadAsync(
+                        downloadUrl, DownloadSourcePrefixes, null, progress);
+                    lbl.Text = "下载完成，准备安装…";
+                    var install = MessageBox.Show(
+                        $"新版本 {latest} 已下载完成。\n\n现在安装吗？程序会短暂关闭，安装完成后自动重启。",
+                        "检查更新", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+                    if (install == DialogResult.Yes)
+                        UpdateInstaller.StartInstallAndExit(packagePath); // 关程序+看门狗 → 静默安装 → 重启
+                    else
+                        lbl.Text = $"安装包已保存：{packagePath}";
+                }
+                catch (Exception ex)
+                {
+                    Logger.Log("自动更新失败: " + ex.Message);
+                    lbl.Text = "下载失败，可手动打开网页下载";
+                    lbl.ForeColor = Color.FromArgb(196, 108, 60);
+                    var open = MessageBox.Show(
+                        "自动下载失败：" + ex.Message + "\n\n是否打开浏览器手动下载？",
+                        "检查更新", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                    if (open == DialogResult.Yes)
                     {
-                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
                         {
-                            FileName = dlUrl,
-                            UseShellExecute = true
-                        });
+                            FileName = downloadUrl, UseShellExecute = true
+                        }); }
+                        catch { }
                     }
-                    catch { }
                 }
             }
             else
@@ -458,6 +488,7 @@ public class HelpForm : Form
         ("其他说明",
          "- 断网时页面自动倒计时重试，恢复网络后自动重新加载\n" +
          "- 程序意外退出会被自动重新拉起（看门狗机制）\n" +
+         "- 关于弹窗「检查更新」可程序内自动下载安装包；下载完成后程序短暂关闭并静默安装，完成后自动重启\n" +
          "- 页面的自动刷新、轮播翻页等行为由帆软页面自身控制，程序不影响\n" +
          "- 画面出现花屏/闪烁时，可在 config.json 中将 disableGpu 设为 true")
     };
