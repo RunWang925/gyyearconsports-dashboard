@@ -51,6 +51,13 @@ internal static class Program
 
         Watchdog.Spawn();
 
+        // 清理上一次升级可能残留的更新脚本窗口（旧版批处理自删后 cmd 可能停在交互模式）
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(3000);
+            UpdateInstaller.CleanupLeftovers();
+        });
+
         ApplicationConfiguration.Initialize();
         // --autostart：开机自启启动（注册表命令行携带），用于区分“静默自动登录”与“手动打开→倒计时可取消”
         Application.Run(new MainForm(cfg, exeDir, args.Any(a => a == "--autostart")));

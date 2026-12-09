@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Management;
 using System.Net.Http;
 using System.Text;
 
@@ -110,6 +111,9 @@ public static class UpdateInstaller
     /// <summary>
     /// 启动安装并退出当前程序：写一次性 cmd 脚本，等主进程退出 → 清看门狗 → 静默安装 → 重启新版本。
     /// 用脚本而不是在进程内直接启动安装器，是为避开“运行中的 exe 无法覆盖”导致安装失败。
+    /// 两条硬性约束（v2.2.7 起）：
+    /// 1) 脚本必须用 cmd /c 隐藏启动，不能用 start —— start 会新开一个可见控制台窗口；
+    /// 2) 脚本内绝不自删（del "%~f0"）—— 批处理读到自己被删除后会落到交互模式，留下黑窗口。
     /// </summary>
     public static void StartInstallAndExit(string installerPath)
     {
@@ -119,31 +123,46 @@ public static class UpdateInstaller
         var installedExe = Path.Combine(programFiles, "YuErKangDashboard", "DashboardKiosk.exe");
         var restartExe = File.Exists(installedExe) ? installedExe : currentExe;
 
-        var script = Path.Combine(Path.GetTempPath(), $"DashboardKiosk-Update-{pid}.cmd");
-        using (var sw = new StreamWriter(script, false, Encoding.Default))
+        Directory.CreateDirectory(UpdatesDir);
+        // 安装过程日志固定放 Updates 目录，脚本里用相对文件名引用（避免中文用户名等非 ASCII 路径被批处理读错）
+        var installLog = Path.Combine(UpdatesDir, "update_install.log");
+        var script = Path.Combine(UpdatesDir, $"DashboardKiosk-Update-{pid}.cmd");
+        var installerName = Path.GetFileName(installerPath);
+
+        // 纯 ASCII 写脚本 + 全部用相对路径：任何系统代码页下都不会把命令写坏
+        using (var sw = new StreamWriter(script, false, Encoding.ASCII))
         {
             sw.WriteLine("@echo off");
+            sw.WriteLine($"echo [%date% %time%] wait for main process pid={pid} >> update_install.log");
             sw.WriteLine(":wait");
-            sw.WriteLine($"tasklist /FI \"PID eq {pid}\" /NH | findstr /I \"DashboardKiosk.exe\" >nul");
+            sw.WriteLine($"tasklist /FI \"PID eq {pid}\" /NH 2>nul | findstr /I \"DashboardKiosk.exe\" >nul");
             sw.WriteLine("if not errorlevel 1 (ping -n 2 127.0.0.1 >nul & goto wait)");
+            sw.WriteLine("echo [%date% %time%] main process exited >> update_install.log");
             // 主程序正常退出会通知看门狗，但轮询间隔 2 秒，兜底清掉残留进程
-            sw.WriteLine("taskkill /F /IM DashboardKiosk.exe >nul 2>&1");
+            sw.WriteLine("taskkill /F /IM DashboardKiosk.exe >> update_install.log 2>&1");
             sw.WriteLine("ping -n 2 127.0.0.1 >nul");
-            sw.WriteLine($"\"{installerPath}\" /VERYSILENT /NORESTART /CLOSEAPPLICATIONS");
+            sw.WriteLine("echo [%date% %time%] run installer (silent) >> update_install.log");
+            sw.WriteLine($"\"{installerName}\" /VERYSILENT /NORESTART /CLOSEAPPLICATIONS /SUPPRESSMSGBOXES");
+            sw.WriteLine("set \"RC=%ERRORLEVEL%\"");
+            sw.WriteLine("echo [%date% %time%] installer exit=%RC% >> update_install.log");
             // 安装成功才删下载包，失败则保留供重试/手动安装
-            sw.WriteLine("if not errorlevel 1 del \"" + installerPath + "\" >nul 2>&1");
+            sw.WriteLine($"if \"%RC%\"==\"0\" del \"{installerName}\" >nul 2>&1");
             sw.WriteLine($"if exist \"{restartExe}\" start \"\" \"{restartExe}\"");
-            sw.WriteLine("del \"%~f0\" >nul 2>&1");
+            sw.WriteLine("echo [%date% %time%] new version launched >> update_install.log");
         }
 
         try
         {
-            Process.Start(new ProcessStartInfo("cmd.exe", $"/c start \"\" \"{script}\"")
+            // /c ""<脚本>"" —— 隐藏执行，不开新窗口；脚本结束后 cmd 自动退出，不残留
+            // WorkingDirectory=UpdatesDir 是相对路径生效的前提
+            Process.Start(new ProcessStartInfo("cmd.exe", $"/c \"\"{script}\"\"")
             {
                 UseShellExecute = false,
-                CreateNoWindow = true
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+                WorkingDirectory = UpdatesDir
             });
-            Logger.Log("已启动更新安装脚本，程序即将退出: " + script);
+            Logger.Log("已启动更新安装脚本（隐藏执行），程序即将退出: " + script + " 安装日志: " + installLog);
         }
         catch (Exception ex)
         {
@@ -154,5 +173,63 @@ public static class UpdateInstaller
 
         Watchdog.SignalStop();
         Application.Exit();
+    }
+
+    /// <summary>
+    /// 清理上一次升级可能留下的残留：v2.2.6 及更早版本用 start 拉起批处理、批处理末尾自删，
+    /// 某些时序下 cmd 会退到交互模式，在桌面上留一个黑窗口。这里按命令行特征精准结束它，
+    /// 并删除过期的脚本/安装包（只匹配本程序专用的文件名前缀，不会误杀用户的命令行窗口）。
+    /// </summary>
+    public static void CleanupLeftovers()
+    {
+        try
+        {
+            if (Directory.Exists(UpdatesDir))
+            {
+                using var searcher = new ManagementObjectSearcher(
+                    "SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'cmd.exe'");
+                foreach (ManagementBaseObject mo in searcher.Get())
+                {
+                    var cmdline = mo["CommandLine"] as string ?? "";
+                    if (cmdline.IndexOf("DashboardKiosk-Update-", StringComparison.OrdinalIgnoreCase) < 0)
+                        continue;
+                    try
+                    {
+                        var id = Convert.ToInt32(mo["ProcessId"]);
+                        if (id == Environment.ProcessId) continue;
+                        using var p = Process.GetProcessById(id);
+                        p.Kill();
+                        Logger.Log("已清理残留的更新脚本窗口 pid=" + id);
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Log("清理残留更新脚本失败（不影响运行）: " + ex.Message);
+        }
+
+        try
+        {
+            // 临时目录里旧版本留下的脚本（本版本已改到 UpdatesDir，不再写 Temp）
+            foreach (var f in Directory.GetFiles(Path.GetTempPath(), "DashboardKiosk-Update-*.cmd"))
+                DeleteIfOld(f, TimeSpan.FromMinutes(10));
+            foreach (var f in Directory.GetFiles(UpdatesDir, "DashboardKiosk-Update-*.cmd"))
+                DeleteIfOld(f, TimeSpan.FromMinutes(10));
+            // 过期安装包（保留 7 天，便于安装失败时手动重试）
+            foreach (var f in Directory.GetFiles(UpdatesDir, "*.exe"))
+                DeleteIfOld(f, TimeSpan.FromDays(7));
+        }
+        catch { }
+    }
+
+    private static void DeleteIfOld(string path, TimeSpan maxAge)
+    {
+        try
+        {
+            if (DateTime.Now - File.GetLastWriteTime(path) > maxAge) File.Delete(path);
+        }
+        catch { }
     }
 }
