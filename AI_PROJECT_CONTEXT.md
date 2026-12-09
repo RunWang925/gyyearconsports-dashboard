@@ -12,7 +12,7 @@
 
 **Windows 大屏壳程序**：C#/.NET 8 WinForms + WebView2，全屏展示公司内网帆软 BI（帆软 FineReport 决策平台，内网部署，真实地址不入库）的"驾驶舱大屏"和"天气大屏"两块数据大屏，替代浏览器 F11 方案。内置帆软风格登录窗、会话保持、开机自启、看门狗、公网代理地址切换。
 
-- 项目名：`DashboardKiosk`（程序显示名定义在 Config.cs `Title`；文档统一称"帆软BI数据大屏"，版本 2.2.5）
+- 项目名：`DashboardKiosk`（程序显示名定义在 Config.cs `Title`；文档统一称"帆软BI数据大屏"，版本 2.2.6）
 - 账号：帆软决策平台测试账号（凭据不入库，见本地测试记录）
 
 ## 2. 技术栈与硬性约束
@@ -126,11 +126,13 @@
 - 退出登录/删账号语义、模式即时刷新、公网代理开关（默认关，实测开关切换正常）
 - **自动登录（v2.2.4 起）**：开关只在登录窗（设置弹窗已去掉重复勾选框）：「记住账号密码」「自动登录（开机进大屏）」；手动打开软件时自动登录走 3 秒倒计时可取消，开机自启（--autostart）静默登录并等网络 2.5 秒 + 网络类失败重试 3 次（间隔 4 秒），账号/密码错误判为 Fatal 不重试；运行中的登录窗（退出账号/会话过期）一律不自动登录
 - **程序内自动更新（v2.2.5）**：读 update.json 版本清单（GitHub raw 直连 → gh-proxy.com → ghfast.top 依次回退）；发现新版后**程序内下载**安装包（下载通道独立排序：ghfast.top → 直连 → gh-proxy.com，30 秒不足 8MB 自动换通道；进度显示百分比；校验 MZ 头+>10MB），完成后调 `UpdateInstaller.StartInstallAndExit`：写 cmd 脚本等主进程退出 → taskkill 残留看门狗 → Inno 静默安装 `/VERYSILENT /NORESTART /CLOSEAPPLICATIONS` → 启动新版本 exe，成功后删下载包；下载失败保留浏览器手动下载兜底。**发版时必须同步更新 update.json 的 latest/downloadUrl**
+- **日志自动上报 + 跳登录诊断（v2.2.6）**：`LogUploader.Start(cfg)` 在 Program 启动时挂接，每 60 秒把当天本地日志的**新增字节** POST 到 NAS（`AppConfig.LogReportUrl` 默认 `http://10.31.147.210:8765/log`，`LogReportEnabled` 默认开）；offset 存档 `log_upload_offset.json`（日期+字节），失败静默只写本地日志。NAS 服务 `devtools/nas_log_server.py` 部署为 `/home/Aa112211/kiosk-log-server.py`（Debian 12，监听 0.0.0.0:8765，接口 `/health` `/logs` `/log/<name>` `POST /log`，日志按 `设备/日期.log` 存放），当前 nohup 后台运行。MainForm 埋点：`NavigationStarting` 记录导航来源（NavigationKind/IsUserInitiated）、`FrameNavigationStarting` 抓 iframe 内跳登录、`OnNavigationCompleted` 跳登录时写"导航来源/距上次大屏时长/iframe 登录命中/当前模式/URL"，进入 `/entry/access/` 时记时间戳并重置 iframe 命中——用于区分"帆软会话超时 / 页面自跳 / 断网重载 / iframe 跳登录"。
 
 **待办：**
 1. 公网代理功能跨公网环境实测
-2. 如需新安装包：先 publish 再 Inno Setup 编译 setup.iss（AppVersion 已同步 2.2.5）
+2. 如需新安装包：先 publish 再 Inno Setup 编译 setup.iss（AppVersion 已同步 2.2.6）
 3. **部署限制（长期有效）**：exe 无代码签名，Win11「智能应用控制」会硬拦截（无"仍要运行"）→ 客户机需关闭该功能，详见使用说明 FAQ；自用可不签名
+4. NAS 日志服务当前 nohup 运行，建议后续配 systemd/飞牛计划任务开机自启，避免 NAS 重启后上报中断
 
 ## 9. 修改后如何交付（标准流程）
 ```bat

@@ -1,5 +1,5 @@
 {
-  "latest": "2.2.5",
-  "downloadUrl": "https://github.com/RunWang925/gyyearconsports-dashboard/releases/download/v2.2.5/DashboardKiosk-Setup-2.2.5.exe",
-  "notes": "检查更新改为程序内自动下载（多通道择优、带进度），下载完成后自动关闭程序与看门狗、静默安装并重启，不再需要浏览器下载"
+  "latest": "2.2.6",
+  "downloadUrl": "https://github.com/RunWang925/gyyearconsports-dashboard/releases/download/v2.2.6/DashboardKiosk-Setup-2.2.6.exe",
+  "notes": "新增局域网 NAS 日志自动上报（增量、失败静默不影响大屏），并加入天气大屏跳登录诊断埋点（导航来源/距上次大屏时长/iframe 登录命中），便于远程排查天气大屏自动退出问题"
 }

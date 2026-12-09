@@ -46,6 +46,9 @@ internal static class Program
         var cfg = ConfigLoader.Load(AppPaths.DataDir);
         Logger.Log("程序启动 pid=" + Environment.ProcessId + " url=" + cfg.Url);
 
+        // 日志上报（局域网 NAS）：增量上报本地日志，失败静默不影响大屏
+        LogUploader.Start(cfg);
+
         Watchdog.Spawn();
 
         ApplicationConfiguration.Initialize();

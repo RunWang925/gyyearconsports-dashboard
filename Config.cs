@@ -39,6 +39,11 @@ public class AppConfig
     public string? ExtraArgs { get; set; } = null;         // 追加给浏览器内核的启动参数
     public DebugLogin? DebugLogin { get; set; } = null;    // 仅测试用：自动填写登录表单
 
+    /// <summary>日志上报服务地址（局域网 NAS），为空或 LogReportEnabled=false 时不上报。</summary>
+    public string LogReportUrl { get; set; } = "http://10.31.147.210:8765/log";
+    /// <summary>是否启用日志上报（默认开，局域网内使用，上报失败不影响大屏）。</summary>
+    public bool LogReportEnabled { get; set; } = true;
+
     /// <summary>当前模式对应的大屏地址（代理开关打开且已填代理地址时走代理；不写入配置文件）。</summary>
     [JsonIgnore]
     public string Url => ProxyEnabled && !string.IsNullOrWhiteSpace(ProxyUrl)

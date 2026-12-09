@@ -35,6 +35,15 @@ public class MainForm : Form
     private bool _busy; // 防止并发触发全屏流程
     private bool _startupParked; // 启动阶段主窗口停屏幕外，等导航结果决定搬回屏幕 or 弹登录窗
 
+    // ===== 跳登录诊断埋点（用于定位"天气大屏用一段时间后自动回登录页"）=====
+    /// <summary>上一次主框架导航的发起来源（程序主动 vs 页面自身），由 MarkNav 设置、NavigationStarting 读取。</summary>
+    private string _navSource = "启动";
+    private DateTime _navSourceAt = DateTime.Now;
+    /// <summary>最近一次成功进入大屏（/entry/access/）的时间，用来算"用多久后掉登录"。</summary>
+    private DateTime _lastDashboardAt = DateTime.MinValue;
+    /// <summary>iframe 内跳转登录的次数（天气报表若把登录页塞进 iframe，主框架 URL 可能不变）。</summary>
+    private int _frameLoginHits;
+
     // 鼠标隐藏
     private Point _lastMouse;
     private DateTime _lastMove = DateTime.Now;
@@ -344,6 +353,27 @@ public class MainForm : Form
                 ev.Handled = true;
                 try { _wv.CoreWebView2.Navigate(ev.Uri); } catch { }
             };
+            // 诊断埋点：记录每次主框架导航的触发类型（Reload=重载 / Navigation=页面自跳 / FormSubmit=表单提交）
+            // 用于区分"天气大屏自己跳登录页"还是"断网重载后跳登录页"
+            _wv.CoreWebView2.NavigationStarting += (_, ev) =>
+            {
+                if (ev.Uri == null) return;
+                string kind;
+                bool userInitiated;
+                try { kind = ev.NavigationKind.ToString(); } catch { kind = "?"; }
+                try { userInitiated = ev.IsUserInitiated; } catch { userInitiated = false; }
+                _navSource = kind + (userInitiated ? "/用户" : "/程序或页面");
+                _navSourceAt = DateTime.Now;
+            };
+            // 诊断埋点：iframe 内跳登录（天气报表若把登录页塞进 iframe，主框架 URL 不变但页面已失效）
+            _wv.CoreWebView2.FrameNavigationStarting += (_, ev) =>
+            {
+                if (ev.Uri != null && ev.Uri.Contains("/decision/login", StringComparison.OrdinalIgnoreCase))
+                {
+                    _frameLoginHits++;
+                    Logger.Log($"诊断：iframe 内跳转到登录页（第 {_frameLoginHits} 次）→ {ev.Uri}");
+                }
+            };
             _wv.CoreWebView2.NavigationCompleted += OnNavigationCompleted;
 
             Logger.Log("WebView2 初始化完成，打开 " + _cfg.Url);
@@ -416,6 +446,10 @@ public class MainForm : Form
 
         if (url.Contains("/decision/login", StringComparison.OrdinalIgnoreCase))
         {
+            // 诊断上下文：谁触发的导航 / 距上次进大屏多久 / iframe 是否跳登录
+            var since = _lastDashboardAt == DateTime.MinValue
+                ? "从未进入大屏" : ((int)(DateTime.Now - _lastDashboardAt).TotalSeconds) + " 秒";
+            Logger.Log($"诊断-跳登录：导航来源={_navSource} 距上次大屏={since} iframe登录命中={_frameLoginHits} 当前模式={(_cfg.IsWeather ? "天气大屏" : "驾驶舱")} URL={url}");
             // 帆软登录页 = 会话已失效：弹原生登录窗（隐藏网页显示深色背景，登录在其背后完成）
             _dashboardSeen = false;
             _onLoginPage = true;
@@ -423,6 +457,12 @@ public class MainForm : Form
             if (_fullscreen) ExitFullscreen();
             ShowLoginWindow();
             return;
+        }
+        // 诊断：真正落在直连大屏页时记时间戳，用于计算"用多久后掉登录"
+        if (url.Contains("/entry/access/", StringComparison.OrdinalIgnoreCase))
+        {
+            _lastDashboardAt = DateTime.Now;
+            _frameLoginHits = 0;
         }
         _onLoginPage = false;
         SendBarState(); // 同步“已登录”状态
