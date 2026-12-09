@@ -282,27 +282,61 @@ public class AboutDialog : Form
         try
         {
             string? latestTag = null, downloadUrl = null, usedPrefix = null, error = "";
+
+            // 并发查所有通道，取“版本号最高”的那份清单。
+            // 不能像以前那样“第一个成功就用”：GitHub raw 有 CDN 缓存，发版后一段时间仍会返回旧清单，
+            // 会把刚发布的新版盖掉（表现为“检查更新没反应”）。加速镜像多为实时回源，能带回最新版本。
+            var hits = new System.Collections.Concurrent.ConcurrentBag<(string Prefix, string Tag, string Url)>();
             await System.Threading.Tasks.Task.Run(() =>
             {
+                var tasks = new System.Collections.Generic.List<System.Threading.Tasks.Task>();
                 foreach (var prefix in UpdateSourcePrefixes)
                 {
-                    try
+                    tasks.Add(System.Threading.Tasks.Task.Run(() =>
                     {
-                        using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-                        http.DefaultRequestHeaders.UserAgent.ParseAdd("DashboardKiosk-UpdateCheck");
-                        var body = http.GetStringAsync(prefix + UpdateListUrl).GetAwaiter().GetResult();
-                        using var doc = System.Text.Json.JsonDocument.Parse(body);
-                        latestTag = doc.RootElement.GetProperty("latest").GetString();
-                        downloadUrl = doc.RootElement.GetProperty("downloadUrl").GetString();
-                        usedPrefix = prefix;
-                        return; // 该通道成功，停止回退
-                    }
-                    catch (Exception ex)
-                    {
-                        error = ex.Message; // 记录最后一个错误用于日志
-                    }
+                        try
+                        {
+                            using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+                            http.DefaultRequestHeaders.UserAgent.ParseAdd("DashboardKiosk-UpdateCheck");
+                            http.DefaultRequestHeaders.CacheControl =
+                                new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
+                            var sep = UpdateListUrl.Contains('?') ? '&' : '?';
+                            var url = prefix + UpdateListUrl + sep + "t=" + DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                            var body = http.GetStringAsync(url).GetAwaiter().GetResult();
+                            using var doc = System.Text.Json.JsonDocument.Parse(body);
+                            var tag = doc.RootElement.GetProperty("latest").GetString();
+                            var dl = doc.RootElement.GetProperty("downloadUrl").GetString();
+                            if (!string.IsNullOrEmpty(tag) && !string.IsNullOrEmpty(dl))
+                                hits.Add((prefix, tag, dl));
+                        }
+                        catch (Exception ex)
+                        {
+                            error = ex.Message; // 记录最后一个错误用于日志
+                        }
+                    }));
                 }
+                System.Threading.Tasks.Task.WaitAll(tasks.ToArray());
             });
+
+            if (hits.Count > 0)
+            {
+                var best = hits
+                    .Select(h => new
+                    {
+                        h.Prefix,
+                        h.Tag,
+                        h.Url,
+                        Ver = TryParseVersion(h.Tag, out var v) ? v : new Version(0, 0, 0)
+                    })
+                    .OrderByDescending(h => h.Ver)
+                    .First();
+                latestTag = best.Tag;
+                downloadUrl = best.Url;
+                usedPrefix = best.Prefix;
+                if (hits.Count > 1)
+                    Logger.Log("检查更新：各通道返回版本 " +
+                        string.Join(" / ", hits.Select(h => (string.IsNullOrEmpty(h.Prefix) ? "直连" : h.Prefix) + "=" + h.Tag)));
+            }
 
             if (string.IsNullOrEmpty(latestTag))
             {
