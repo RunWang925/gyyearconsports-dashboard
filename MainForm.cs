@@ -24,6 +24,11 @@ public class MainForm : Form
     /// 用于区分"冷启动首次弹登录窗"和"会话过期/退出账号后的登录窗"：
     /// 自动登录只在冷启动时尝试一次，运行中弹出的登录窗一律等用户手动操作。</summary>
     private bool _loginSucceededOnce;
+    /// <summary>本次登录窗是否由"会话过期被动跳登录"触发（而非冷启动 / 用户主动退出账号）。
+    /// 会话过期时无人值守，即使本次已登录过，也要用记住的账号静默重登，避免大屏卡在登录窗。</summary>
+    private bool _sessionExpiredRelogin;
+    /// <summary>用户刚点了"退出登录"：接下来那次跳登录页是主动行为，不能触发自动重登。</summary>
+    private bool _userInitiatedLogout;
     /// <summary>本次启动是否来自开机自启（--autostart 参数）：开机静默自动登录；手动打开则倒计时可取消。</summary>
     private readonly bool _isAutoStartLaunch;
     private System.Windows.Forms.Timer? _autoLoginTimer;
@@ -455,6 +460,13 @@ public class MainForm : Form
             _onLoginPage = true;
             SendBarState();
             if (_fullscreen) ExitFullscreen();
+            // 区分"会话过期被动跳登录"和"用户主动退出账号"：
+            // 用户从控制条点退出 → SwitchAccount 会置 _userInitiatedLogout，此时停在登录窗等手动；
+            // 其余（Reload/页面自跳，且本次已成功登录过）= 会话过期 → 标记自动静默重登。
+            _sessionExpiredRelogin = _loginSucceededOnce && !_userInitiatedLogout;
+            Logger.Log(_sessionExpiredRelogin
+                ? "诊断-跳登录归因：会话过期（将自动静默重登）"
+                : "诊断-跳登录归因：冷启动/用户主动退出（等待手动登录）");
             ShowLoginWindow();
             return;
         }
@@ -859,22 +871,29 @@ public class MainForm : Form
         win.Activate();
         BeginInvoke(Hide);   // 下一帧再收主窗口，避免中间闪黑/闪桌面
 
-        // QQ 式自动登录：冷启动（本次运行尚未登录过）+ 设置勾选 + 有记住的账号。
-        // 分两种场景（参考主流软件）：
+        // QQ 式自动登录 + 会话过期自动重登：设置勾选 + 有记住的账号。
+        // 三种场景：
+        //  · 会话过期（被动跳登录、无人值守）：静默自动重登，不等人，避免大屏卡在登录窗；
         //  · 开机自启（--autostart）：无人值守场景，静默等网络就绪后自动登录，失败自动重试；
-        //  · 手动打开：给 3 秒倒计时 + “取消”链接，期间输入账号/改勾选/点登录即取消，不秒登。
-        // 运行中的登录窗（会话过期、手动退出账号）不自动登录——否则"退出账号"就没有意义了。
-        if (_settings.AutoLogin && !_loginSucceededOnce && !_authBusy)
+        //  · 手动打开 / 用户主动退出账号：给 3 秒倒计时 + “取消”链接，期间输入/改勾选/点登录即取消。
+        // 只有"用户主动退出账号"才停在登录窗等手动——会话过期必须自动恢复。
+        var shouldAutoLogin = _settings.AutoLogin && !_authBusy &&
+            (!_loginSucceededOnce || _sessionExpiredRelogin); // 冷启动 或 会话过期
+        if (shouldAutoLogin)
         {
             var cred = CredentialStore.TryGet();
             if (cred != null)
             {
-                if (_isAutoStartLaunch)
+                if (_sessionExpiredRelogin || _isAutoStartLaunch)
                 {
-                    Logger.Log("自动登录：开机自启启动 → 静默自动登录 " + cred.Value.User);
-                    win.SetStatus("正在自动登录…", false);
+                    Logger.Log(_sessionExpiredRelogin
+                        ? "自动重登：会话过期 → 静默重登 " + cred.Value.User
+                        : "自动登录：开机自启启动 → 静默自动登录 " + cred.Value.User);
+                    win.SetStatus(_sessionExpiredRelogin ? "会话已过期，正在自动恢复…" : "正在自动登录…", false);
                     win.SetBusy(true);
-                    _ = AutoLoginWithRetryAsync(cred.Value.User, cred.Value.Pass);
+                    // 会话过期时网络本来是通的，用 0 延迟立刻重登（开机才需要等网卡/DNS）
+                    _ = AutoLoginWithRetryAsync(cred.Value.User, cred.Value.Pass,
+                        startupDelayMs: _sessionExpiredRelogin ? 0 : 2500);
                 }
                 else
                 {
@@ -977,13 +996,15 @@ public class MainForm : Form
         if (startupDelayMs > 0) { try { await Task.Delay(startupDelayMs); } catch { } }
         for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
-            if (_loginSucceededOnce || _loginWin == null) return; // 期间用户已手动介入/已成功
+            // 会话过期重登时 _loginSucceededOnce 仍为 true（上次登录留下的），不能因此放弃；
+            // 只有"非重登场景且已成功"或"登录窗已关（用户介入）"才退出。
+            if ((_loginSucceededOnce && !_sessionExpiredRelogin) || _loginWin == null) return;
             var win = _loginWin;
             win.SetStatus(attempt == 1 ? "正在自动登录…" : $"网络未就绪，正在重试（{attempt}/{maxAttempts}）…", false);
             win.SetBusy(true);
 
             var outcome = await HandleLoginAsync(user, pass, remember: true, isAutoLogin: true);
-            if (outcome == LoginOutcome.Success || _loginSucceededOnce) return;
+            if (outcome == LoginOutcome.Success || (_loginSucceededOnce && !_sessionExpiredRelogin)) return;
             if (outcome == LoginOutcome.Fatal) // 账号/密码错：重试无意义，交给用户
             {
                 win.SetStatus("记住的账号已失效，请手动输入账号密码", true);
@@ -998,7 +1019,7 @@ public class MainForm : Form
         }
         // 次数用尽：恢复登录窗手动操作
         var w = _loginWin;
-        if (w != null && !_loginSucceededOnce)
+        if (w != null && (!_loginSucceededOnce || _sessionExpiredRelogin))
         {
             Logger.Log("自动登录重试次数用尽，停留在登录窗等待手动操作");
             w.SetStatus("自动登录未成功，请手动登录或检查网络", true);
@@ -1169,8 +1190,11 @@ public class MainForm : Form
             }
             // 3.5 登录成功：登录窗继续盖住页面，直到大屏真正画好并进入全屏再消失
             if (remember) CredentialStore.Save(user, pass); else CredentialStore.Clear();
-            _loginSucceededOnce = true; // 本次运行已成功登录过，之后弹出的登录窗不再自动登录
-            Logger.Log("登录成功: " + user);
+            _loginSucceededOnce = true; // 本次运行已成功登录过
+            var wasRelogin = _sessionExpiredRelogin;
+            _sessionExpiredRelogin = false;    // 重登完成，清标志，恢复"之后不再自动登录"的常态
+            _userInitiatedLogout = false;      // 清掉主动退出标记
+            Logger.Log("登录成功: " + user + (wasRelogin ? "（会话过期自动重登）" : ""));
             win.SetStatus("登录成功，正在进入大屏…", false);
             SendBarState();
 
@@ -1241,6 +1265,9 @@ public class MainForm : Form
     {
         HideBar();
         Logger.Log("退出登录：清除登录会话，回到登录状态（记住的账号保留，供回填）");
+        // 用户主动退出：标记本次跳登录是主动行为，OnNavigationCompleted 不应触发自动重登
+        _userInitiatedLogout = true;
+        _sessionExpiredRelogin = false;
         DeleteSessionCookies();
         try
         {

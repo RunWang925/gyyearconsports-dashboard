@@ -1,5 +1,5 @@
 {
-  "latest": "2.2.8",
-  "downloadUrl": "https://github.com/RunWang925/gyyearconsports-dashboard/releases/download/v2.2.8/DashboardKiosk-Setup-2.2.8.exe",
-  "notes": "1) 修复自动更新时残留的 cmd 黑窗口：更新脚本改为隐藏执行、不再自删，升级完成后自动清理上一版留下的脚本窗口，并新增 update_install.log 记录安装过程；2) 修复发版后短时间内“检查更新查不到新版”：改为并发查询所有通道并取版本最高的清单，不再被 GitHub CDN 缓存的旧清单盖住"
+  "latest": "2.2.9",
+  "downloadUrl": "https://github.com/RunWang925/gyyearconsports-dashboard/releases/download/v2.2.9/DashboardKiosk-Setup-2.2.9.exe",
+  "notes": "修复天气大屏长时间挂机后自动退出到登录页：程序现在能区分“会话过期被动跳登录”和“用户主动退出账号”，会话过期时用记住的账号自动静默重登并无缝回全屏（约 4 秒），不再卡在登录窗等人手动；用户主动点“退出登录”仍会停在登录窗。"
 }
