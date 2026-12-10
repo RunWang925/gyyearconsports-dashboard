@@ -155,7 +155,7 @@ def main():
         iscc = r"C:\Program Files\Inno Setup 7\ISCC.exe"
         if not os.path.exists(iscc):
             iscc = r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-        run([iscc, "setup.iss", "/Q"])
+        run([iscc, "setup.iss"])  # 注意：Inno Setup 7 不接受 /Q（会被当成第二个脚本名而报错）
         src = os.path.join(ROOT, "installer", f"意尔康大屏程序安装包-{ver}.exe")
         if not os.path.exists(src):
             sys.exit(f"安装包未生成: {src}")
