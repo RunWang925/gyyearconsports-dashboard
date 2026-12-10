@@ -49,6 +49,12 @@ public class MainForm : Form
     /// <summary>iframe 内跳转登录的次数（天气报表若把登录页塞进 iframe，主框架 URL 可能不变）。</summary>
     private int _frameLoginHits;
 
+    // ===== 运行期自愈（大屏挂着挂着报错/白屏时自动恢复，不认具体错误码）=====
+    private System.Windows.Forms.Timer? _healthTimer;
+    /// <summary>连续自愈次数：超过上限就停手，避免网络真断时疯狂刷新。</summary>
+    private int _healAttempts;
+    private DateTime _lastHealAt = DateTime.MinValue;
+
     // 鼠标隐藏
     private Point _lastMouse;
     private DateTime _lastMove = DateTime.Now;
@@ -198,6 +204,11 @@ public class MainForm : Form
 
         _netTimer = new System.Windows.Forms.Timer { Interval = 1000 };
         _netTimer.Tick += (_, _) => NetTick();
+
+        // 运行期自愈巡检：每 30 秒体检一次页面（正常时只查一次 DOM，开销极小）
+        _healthTimer = new System.Windows.Forms.Timer { Interval = 30000 };
+        _healthTimer.Tick += async (_, _) => await HealthTickAsync();
+        _healthTimer.Start();
     }
 
     // ================= 页面内控制条状态下发 =================
@@ -518,16 +529,42 @@ public class MainForm : Form
                 }
             }
 
-            // 权限智能检测：页面若是“无权限”提示页，保持窗口模式方便用户看到提示并自救
+            // 权限/节点不存在智能检测：这类页面（如"该节点已被删除"）也先尝试自愈——
+            // 有些是会话失效导致的假性无权限，重开能恢复；真没权限时由自愈重试上限（3 次）兜底，
+            // 3 次后停在窗口模式让用户看到提示，不会无限刷。
             var perm = await RunScript(Scripts.PermissionCheck);
             if (perm != null &&
                 perm.Value.TryGetProperty("text", out var txtEl) &&
                 LooksLikePermissionError(txtEl.GetString() ?? ""))
             {
-                Logger.Log("检测到无权限提示页，保持窗口模式: " +
-                    (perm.Value.TryGetProperty("url", out var uEl) ? uEl.GetString() : ""));
+                var permText = (txtEl.GetString() ?? "").Replace("\n", " ").Replace("\r", " ");
+                if (permText.Length > 120) permText = permText.Substring(0, 120);
+                Logger.Log("检测到无权限/页面不存在提示页: " + permText);
                 if (_fullscreen) ExitFullscreen();
+                if ((DateTime.Now - _lastHealAt).TotalSeconds >= 15)
+                {
+                    _dashboardSeen = false;
+                    await HealAsync("无权限/页面不存在",
+                        "url=" + (perm.Value.TryGetProperty("url", out var uEl) ? uEl.GetString() : "") + " 正文=" + permText);
+                }
                 return;
+            }
+
+            // 通用异常检测：刚打开大屏就报错（模板会话超时 / 网络错误 / 白屏）→ 立即自愈一次。
+            // 节流窗口内的异常交给运行期巡检接手，避免刚导航完还没渲染就被判白屏、连环重开。
+            var hp = await RunScript(Scripts.HealthProbe);
+            if (hp != null && IsAbnormalPage(hp.Value, out var hKind, out var hDetail))
+            {
+                if ((DateTime.Now - _lastHealAt).TotalSeconds >= 15)
+                {
+                    Logger.Log($"进入大屏时检测到异常-{hKind}：{hDetail}");
+                    _dashboardSeen = false;
+                    if (_fullscreen) ExitFullscreen();
+                    await HealAsync(hKind, hDetail);
+                    return;
+                }
+                Logger.Log($"进入大屏时页面异常-{hKind}，刚自愈过，等待加载：{hDetail}");
+                // 放行：让后面的全屏流程把状态带上，30 秒后由运行期巡检再判一次
             }
 
             var url = _wv.CoreWebView2.Source ?? "";
@@ -619,7 +656,9 @@ public class MainForm : Form
         string[] keywords =
         {
             "无权限", "权限不足", "没有权限", "权限受限", "权限不够",
-            "无权访问", "请联系管理员", "未授权", "访问被拒绝"
+            "无权访问", "请联系管理员", "未授权", "访问被拒绝",
+            // 实测：帆软"节点已删除/报表不存在"用的是同一套错误组件，文案是下面这些
+            "该节点已被删除", "无法查看该页面", "节点已被删除", "模板不存在", "该页面不存在"
         };
         // 文本极短且命中关键词时才判定（正常大屏内容也可能包含个别词，需页面本身是提示页）
         var compact = text.Replace("\n", "").Replace(" ", "").Replace("\t", "").Replace("\r", "");
@@ -631,6 +670,104 @@ public class MainForm : Form
             }
         }
         return false;
+    }
+
+    // ================= 运行期自愈（通用异常检测） =================
+
+    /// <summary>
+    /// 解析健康探针结果，判断页面是否已不是正常大屏。
+    /// 判定顺序（依据 2026-12-10 真实错误页实测）：
+    ///   1. frComp  —— 帆软错误页统一 DOM 组件（.simple-message/.detail-message/.solution）
+    ///                 实测"该节点已被删除"页就是这三个 class，正常大屏一个都没有；
+    ///                 不认错误码，帆软以后换任何错误都还是这套组件。
+    ///   2. frError —— 关键词兜底（部分帆软错误页带"错误代码/复制报错信息"）。
+    ///   3. netError—— 网络层错误页。
+    ///   4. blank   —— 白屏。
+    /// </summary>
+    private static bool IsAbnormalPage(JsonElement v, out string kind, out string detail)
+    {
+        kind = "";
+        detail = "";
+        // 登录页由原有登录流程处理，这里不掺和
+        if (v.TryGetProperty("isLogin", out var l) && l.GetBoolean()) return false;
+
+        var frComp = v.TryGetProperty("frComp", out var pc) && pc.GetBoolean();
+        var frError = v.TryGetProperty("frError", out var p1) && p1.GetBoolean();
+        var netError = v.TryGetProperty("netError", out var p2) && p2.GetBoolean();
+        var blank = v.TryGetProperty("blank", out var p3) && p3.GetBoolean();
+        if (!frComp && !frError && !netError && !blank) return false;
+
+        var head = v.TryGetProperty("head", out var p4) ? (p4.GetString() ?? "") : "";
+        var url = v.TryGetProperty("url", out var p5) ? (p5.GetString() ?? "") : "";
+        kind = (frComp || frError) ? "帆软错误页" : netError ? "网络错误页" : "白屏";
+        detail = $"url={url} 正文={(head.Length > 160 ? head.Substring(0, 160) : head)}";
+        return true;
+    }
+
+    /// <summary>运行期巡检：大屏挂着时定期体检，异常就自愈。正常时只跑一次 DOM 读取。</summary>
+    private async Task HealthTickAsync()
+    {
+        try
+        {
+            // 注意：这里不能判 _dashboardSeen——错误页自愈时该标志会被清掉，
+            // 若依赖它，自愈第 1 次后就再也不会重试（实测踩过）。
+            if (_onLoginPage || _loginWin != null || _busy) return;
+            if (_wv.CoreWebView2 == null) return;
+            // 刚自愈过，给页面留加载时间，避免连环刷
+            if ((DateTime.Now - _lastHealAt).TotalSeconds < 20) return;
+
+            var st = await RunScript(Scripts.HealthProbe);
+            if (st == null) return;
+
+            if (!IsAbnormalPage(st.Value, out var kind, out var detail))
+            {
+                _healAttempts = 0; // 页面健康 → 计数清零
+                return;
+            }
+            await HealAsync(kind, detail);
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// 自愈：重新打开大屏地址重建会话（仅 Reload 可能复用已失效的模板会话）。
+    /// 连续 3 次仍异常则停手并留证，防止断网时把页面刷成幻灯片。
+    /// </summary>
+    private async Task HealAsync(string kind, string detail)
+    {
+        if (_healAttempts >= 3)
+        {
+            if (_healAttempts == 3)
+            {
+                _healAttempts++; // 只记一次"放弃"日志
+                Logger.Log($"自愈放弃：连续 3 次仍异常（{kind}），停止自动刷新避免刷屏。最后一次 {detail}");
+            }
+            return;
+        }
+
+        _healAttempts++;
+        _lastHealAt = DateTime.Now;
+        Logger.Log($"自愈-{kind}：第 {_healAttempts} 次，重新打开大屏。{detail}");
+
+        try
+        {
+            var direct = _cfg.UseDirectEntry ? DeriveEntryUrl(_cfg.Url) : null;
+            if (!string.IsNullOrWhiteSpace(direct))
+            {
+                _navSource = "自愈";
+                _navSourceAt = DateTime.Now;
+                _wv.CoreWebView2!.Navigate(direct);
+            }
+            else
+            {
+                _wv.CoreWebView2!.Reload();
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Log("自愈导航失败: " + ex.Message);
+        }
+        await Task.CompletedTask;
     }
 
     // ================= 全屏 / 控制条 =================

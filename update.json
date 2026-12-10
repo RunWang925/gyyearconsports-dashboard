@@ -1,5 +1,5 @@
 {
-  "latest": "2.2.9",
-  "downloadUrl": "https://github.com/RunWang925/gyyearconsports-dashboard/releases/download/v2.2.9/DashboardKiosk-Setup-2.2.9.exe",
-  "notes": "修复天气大屏长时间挂机后自动退出到登录页：程序现在能区分“会话过期被动跳登录”和“用户主动退出账号”，会话过期时用记住的账号自动静默重登并无缝回全屏（约 4 秒），不再卡在登录窗等人手动；用户主动点“退出登录”仍会停在登录窗。"
+  "latest": "2.2.10",
+  "downloadUrl": "https://github.com/RunWang925/gyyearconsports-dashboard/releases/download/v2.2.10/DashboardKiosk-Setup-2.2.10.exe",
+  "notes": "新增运行期自愈：大屏挂机过程中若出现帆软错误页（模板会话超时、节点已被删除、错误代码等）、网络错误页或白屏，程序每 30 秒自动巡检并按真实错误页的 DOM 特征识别，发现异常即重开大屏恢复，不再需要人工去点；连续 3 次仍无法恢复则停止刷新并记录现场，避免断网时反复刷屏。上一版（2.2.9）的“会话过期自动静默重登、无缝回全屏”保持不变。"
 }

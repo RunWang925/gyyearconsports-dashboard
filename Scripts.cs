@@ -105,6 +105,39 @@ JSON.stringify({
   text: document.body ? document.body.innerText.slice(0, 3000) : ''
 })";
 
+    /// <summary>
+    /// 运行期健康探针：判断大屏是否"还正常在显示"。
+    /// 判定依据来自实测（2026-12-10 用真实帆软错误页验证）：
+    ///   frComp  —— 帆软错误页的统一 DOM 组件：.simple-message / .detail-message / .solution
+    ///              （实测"节点已被删除"页就是这三个 class，正常大屏里一个都没有）
+    ///   frError —— 关键词兜底（错误代码/复制报错信息/ErrorCode 等，部分帆软错误页才带）
+    ///   netError—— 浏览器/网络层错误页（ERR_xxx、无法访问此网站等）
+    ///   blank   —— 白屏：几乎无文字且没有 iframe/canvas
+    /// 同时回传正文前 300 字，便于日志留下"到底报了什么"。
+    /// </summary>
+    public const string HealthProbe = @"
+JSON.stringify((() => {
+  const raw = document.body ? document.body.innerText : '';
+  const flat = (raw || '').replace(/\s+/g, '');
+  const frames = document.querySelectorAll('iframe').length;
+  const canvases = document.querySelectorAll('canvas').length;
+  const comp = document.querySelector('.simple-message, .detail-message, .solution');
+  return {
+    url: location.href,
+    isLogin: location.href.indexOf('/login') >= 0,
+    len: flat.length,
+    head: flat.slice(0, 300),
+    frames: frames,
+    canvases: canvases,
+    frComp: !!comp,
+    frCompText: comp ? (comp.textContent || '').trim().slice(0, 100) : '',
+    frError: /复制报错信息|错误代码|ErrorCode|暂无解决方案|reason:/.test(raw),
+    netError: /ERR_|无法访问此网站|网页无法加载|无法连接|连接已重置|连接超时|网页走丢了/.test(raw),
+    blank: flat.length < 20 && frames === 0 && canvases === 0 &&
+           !document.querySelector('input[type=password],input[type=text]')
+  };
+})())";
+
     public const string ReadyProbe = @"
 JSON.stringify({
   ready: document.readyState,

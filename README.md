@@ -82,6 +82,26 @@ dotnet publish -c Release -r win-x64 --self-contained true ^
 
 用 Inno Setup 7 编译 `setup.iss`（记得同步改 `AppVersion` 与 csproj `<Version>` 一致），输出 `installer/意尔康大屏程序安装包-<版本>.exe`（如 意尔康大屏程序安装包-2.2.8.exe）。
 
+### 发版（Release + 自动更新清单）
+
+本机 `github.com:443` 常被 DNS 污染 / 直连阻断，因此仓库做了两处固定配置，**日常发版不需要开代理全局模式**：
+
+1. **git 走 SSH over 443**：`~/.ssh/config` 把 `github.com` 指向 `ssh.github.com:443`，配仓库 Deploy key（`~/.ssh/id_ed25519_yuerkang_gh`）；remote 用 `git@github.com:RunWang925/gyyearconsports-dashboard.git`。`git push/pull/clone` 全自动走这条通道。
+2. **GitHub API / 资产上传走 socks5h**：`curl -x socks5h://127.0.0.1:7897`（socks5h = 域名交给代理端解析）。用 `-x http://` 会因本地 DNS 污染解析出错误 IP 而失败——这是 2026-12-10 卡了很久的根因。
+   另给 git 配了 URL 级兜底：`git config --global http.https://github.com.proxy socks5h://127.0.0.1:7897`（只影响 github，不影响其他仓库）。
+
+一键发版（封装了编译→打包→commit→tag→push→建 Release→传资产→校验）：
+
+```bash
+python devtools/release.py --version 2.2.10 --notes "本次修复内容一句话"
+python devtools/release.py --version 2.2.10 --notes "..." --dry-run   # 只看计划
+python devtools/release.py --version 2.2.10 --notes "..." --skip-build # 已有产物时
+```
+
+发版后须确认 `update.json` 的 `latest` / `downloadUrl` / `notes` 已同步（脚本会把工作区改动一起提交推送）。
+
+> **规则：历史 Release 与 tag 一律保留**，除非用户明确要求删除。
+
 ## 目录结构
 
 ```
@@ -90,7 +110,7 @@ DashboardKiosk/
 ├── DashboardKiosk.csproj 项目文件（版本、图标嵌入、WebView2 引用）
 ├── setup.iss             Inno Setup 安装包脚本
 ├── Dpi.cs                高 DPI 手动缩放核心（IDpiSelfLayout 防二次缩放）
-├── devtools/             开发辅助脚本（窗口截图等 UI 自动化工具）
+├── devtools/             开发辅助脚本（release.py 一键发版 / nas_log_server.py 日志服务 / 窗口截图）
 ├── skills/yuerkang-dashboard/   ★ AI 接手技能包（发给 AI 助手即可自动接手本项目）
 ├── docs/                 界面截图（login.png 登录窗 / settings.png 设置弹窗）
 ├── dist/
